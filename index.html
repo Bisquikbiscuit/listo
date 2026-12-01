@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pause Point — Checklists that work</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">✓</span>
+      <div>
+        <h1>Pause Point</h1>
+        <p class="tagline">Checklists built on the ideas in <em>The Checklist Manifesto</em></p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button class="btn" data-action="open-guide">📖 Guide</button>
+      <button class="btn ghost" data-action="export">Export</button>
+      <label class="btn ghost">Import<input type="file" id="importFile" accept="application/json" hidden /></label>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" id="sidebar"></nav>
+    <main id="main"></main>
+  </div>
+
+  <div id="modal" class="modal hidden"></div>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
