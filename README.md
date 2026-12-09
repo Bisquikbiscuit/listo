@@ -1,8 +1,8 @@
-# Pause Point
+# Listo
 
 Colorful, mobile-friendly checklists built around the ideas in Atul Gawande's *The Checklist Manifesto*.
 
-**Live app:** https://bisquikbiscuit.github.io/pause-point/ (add it to your home screen to use it like an app)
+**Live app:** https://bisquikbiscuit.github.io/listo/ (add it to your home screen to use it like an app)
 
 ## Up front
 - Create a list in one tap from the home screen, or start from a template

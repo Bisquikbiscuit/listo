@@ -1,4 +1,4 @@
-/* Pause Point — a mobile-friendly list app built around The Checklist Manifesto.
+/* Listo — a mobile-friendly list app built around The Checklist Manifesto.
  *
  * Front and center: colorful lists you can create and check off fast.
  * Behind the scenes (List settings → Sections & health check, Step-by-step mode, Log, Guide):
@@ -8,6 +8,7 @@
  *  - Keep it short (5–9 items), simple wording, test and revise
  */
 
+// Storage key keeps its original name so lists saved under the app's old name carry over.
 const STORAGE_KEY = 'pausepoint.v1';
 const PRIORITIES = { killer: 'Must-do', important: 'Important', routine: 'Normal' };
 const PRIORITY_CYCLE = { routine: 'important', important: 'killer', killer: 'routine' };
@@ -240,7 +241,7 @@ const SVG = {
 function renderNav() {
   const active = ['home', 'list', 'edit', 'run'].includes(ui.view) ? 'home' : ui.view;
   $nav.innerHTML = `
-    <div class="nav-brand"><span class="logo">✓</span><span>Pause Point</span></div>
+    <div class="nav-brand"><span class="logo">✓</span><span>Listo</span></div>
     ${[['home', 'Lists', SVG.lists], ['log', 'Log', SVG.log], ['guide', 'Guide', SVG.guide]].map(([v, l, icon]) => `
       <button class="nav-btn ${active === v ? 'active' : ''}" data-action="nav" data-view="${v}">${icon}<span>${l}</span></button>`).join('')}`;
 }
@@ -1143,7 +1144,7 @@ const actions = {
     const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `pause-point-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `listo-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(a.href);
   },
@@ -1241,7 +1242,7 @@ function importFile(input) {
         save(); ui.view = 'home'; ui.area = 'all'; render(); toast('Restored');
       }, true);
     } catch (err) {
-      toast('That file isn’t a Pause Point backup.');
+      toast('That file isn’t a Listo backup.');
     }
   };
   reader.readAsText(file);

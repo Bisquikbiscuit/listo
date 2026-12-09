@@ -1,6 +1,6 @@
 {
-  "name": "Pause Point",
-  "short_name": "Pause Point",
+  "name": "Listo",
+  "short_name": "Listo",
   "description": "Colorful checklists built on The Checklist Manifesto.",
   "start_url": "./",
   "scope": "./",
