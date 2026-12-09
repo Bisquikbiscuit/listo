@@ -222,7 +222,7 @@ function save() {
 
 const sync = {
   session: (() => { try { return JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { return null; } })(),
-  status: 'idle', error: '', lastSynced: 0, busy: false, again: false, timer: null, pendingEmail: '',
+  status: 'idle', error: '', lastSynced: 0, busy: false, again: false, timer: null, pendingEmail: '', authMode: 'signup',
   get enabled() { return !!(SYNC_CONFIG.url && SYNC_CONFIG.anonKey); },
 };
 
@@ -256,6 +256,7 @@ function setSession(tok, email) {
 function signOutLocal() {
   sync.session = null;
   sync.status = 'idle';
+  sync.authMode = 'signin';
   localStorage.removeItem(SESSION_KEY);
   updateCloudButton();
 }
@@ -395,27 +396,19 @@ function openSyncSheet(step) {
         <button class="btn" data-action="sync-signout">Sign out</button>
         <button class="btn primary" data-action="sync-now">Sync now</button>
       </div>`);
-  } else if (step === 'code') {
-    openSheet(`
-      ${sheetHead('Sync')}
-      <div class="sync-hero">✉︎</div>
-      <p class="muted center">Enter the code we emailed to<br><strong>${esc(sync.pendingEmail)}</strong></p>
-      <form data-form="sync-verify">
-        <input class="input code-input" id="syncCode" inputmode="numeric" autocomplete="one-time-code" placeholder="••••••" maxlength="10" />
-        <button class="btn primary block" type="submit">Verify</button>
-      </form>
-      <button class="link center" data-action="sync-restart">Use a different email</button>`);
-    document.getElementById('syncCode').focus();
   } else {
+    const signup = sync.authMode === 'signup';
     openSheet(`
       ${sheetHead('Sync')}
       <div class="sync-hero">☁︎</div>
-      <h3 class="center">Your lists on every device</h3>
-      <p class="muted center">Sign in with your email and we’ll send you a code. No password needed.</p>
-      <form data-form="sync-email">
-        <input class="input" id="syncEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" value="${esc(sync.pendingEmail)}" />
-        <button class="btn primary block" type="submit">Send code</button>
-      </form>`);
+      <h3 class="center">${signup ? 'Create your account' : 'Your lists on every device'}</h3>
+      <p class="muted center">${signup ? 'Use the same email and password on each device.' : 'Sign in to keep your lists in sync.'}</p>
+      <form data-form="sync-auth">
+        <input class="input" id="syncEmail" type="email" inputmode="email" autocomplete="email" autocapitalize="off" placeholder="Email" value="${esc(sync.pendingEmail)}" />
+        <input class="input" id="syncPassword" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" placeholder="${signup ? 'Password (6+ characters)' : 'Password'}" style="margin-top:8px" />
+        <button class="btn primary block" type="submit">${signup ? 'Create account' : 'Sign in'}</button>
+      </form>
+      <button class="link center" data-action="sync-toggle-mode">${signup ? 'Already have an account? Sign in' : 'New here? Create an account'}</button>`);
   }
 }
 
@@ -1414,7 +1407,11 @@ const actions = {
 
 Object.assign(actions, {
   'sync-sheet': () => openSyncSheet(),
-  'sync-restart': () => openSyncSheet('email'),
+  'sync-toggle-mode': () => {
+    sync.pendingEmail = document.getElementById('syncEmail')?.value.trim() || sync.pendingEmail;
+    sync.authMode = sync.authMode === 'signup' ? 'signin' : 'signup';
+    openSyncSheet();
+  },
   'sync-now': async () => { await syncNow(); if ($sheet.classList.contains('open')) openSyncSheet(); toast(sync.status === 'ok' ? 'Synced ✓' : 'Couldn’t sync'); },
   'sync-signout': () => confirmSheet('Sign out?', 'Your lists stay on this device but will stop syncing.', 'Sign out', () => {
     api('/auth/v1/logout', { method: 'POST' }).catch(() => {});
@@ -1433,25 +1430,24 @@ async function withBusy(form, fn) {
 }
 
 const forms = {
-  'sync-email': (form) => withBusy(form, async () => {
+  'sync-auth': (form) => withBusy(form, async () => {
     const email = document.getElementById('syncEmail').value.trim();
+    const password = document.getElementById('syncPassword').value;
+    const signup = sync.authMode === 'signup';
     if (!/^\S+@\S+\.\S+$/.test(email)) return toast('Enter a valid email');
+    if (password.length < 6) return toast('Password needs at least 6 characters');
+    sync.pendingEmail = email;
     try {
-      await api('/auth/v1/otp', { method: 'POST', auth: false, body: { email, create_user: true } });
-      sync.pendingEmail = email;
-      openSyncSheet('code');
+      const tok = signup
+        ? await api('/auth/v1/signup', { method: 'POST', auth: false, body: { email, password } })
+        : await api('/auth/v1/token?grant_type=password', { method: 'POST', auth: false, body: { email, password } });
+      if (!tok || !tok.access_token) return toast('Account created. Confirm your email, then sign in.');
+      setSession(tok, email);
     } catch (e) {
-      toast(e.status === 429 ? 'Too many emails. Wait a bit and try again.' : `Couldn’t send code: ${e.message}`);
-    }
-  }),
-  'sync-verify': (form) => withBusy(form, async () => {
-    const token = document.getElementById('syncCode').value.replace(/\s/g, '');
-    if (!token) return;
-    try {
-      const tok = await api('/auth/v1/verify', { method: 'POST', auth: false, body: { type: 'email', email: sync.pendingEmail, token } });
-      setSession(tok, sync.pendingEmail);
-    } catch (e) {
-      return toast('That code didn’t work. Check it and try again.');
+      if (e.status === 429) return toast('Too many tries. Wait a minute and try again.');
+      if (signup && /registered|exists/i.test(e.message)) return toast('That email already has an account. Sign in instead.');
+      if (!signup && e.status === 400) return toast('Wrong email or password.');
+      return toast(e.message);
     }
     let remote = null;
     try { remote = await fetchRemote(); } catch (e) { /* handled by syncNow below */ }
