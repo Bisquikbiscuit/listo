@@ -14,7 +14,10 @@ const SESSION_KEY = 'listo.session';
 
 // Cloud sync (Supabase). The anon key is meant to be public: row-level security in the
 // database makes sure each signed-in user can only read and write their own data.
-const SYNC_CONFIG = { url: '', anonKey: '' };
+const SYNC_CONFIG = {
+  url: 'https://avjrpbtclisuzwnirdaq.supabase.co',
+  anonKey: 'sb_publishable_7NlOB39UvuyIxhyGfFeg6g_qgX9fIgV',
+};
 const PRIORITIES = { killer: 'Must-do', important: 'Important', routine: 'Normal' };
 const PRIORITY_CYCLE = { routine: 'important', important: 'killer', killer: 'routine' };
 const PRIORITY_RANK = { killer: 0, important: 1, routine: 2 };
