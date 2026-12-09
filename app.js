@@ -125,7 +125,7 @@ const TEMPLATES = [
 
 const ui = {
   view: 'home', area: 'all', listId: null, editMode: false, newPriority: 'routine', addSection: 0,
-  guideTab: 'book', editId: null, draft: null, run: null,
+  guideTab: 'book', editId: null, draft: null, run: null, arranging: false,
 };
 let state = load();
 let snapshot = new Map(); // "c:<id>" / "a:<id>" -> JSON of that list/area at last save
@@ -141,8 +141,10 @@ function seed() {
     { id: uid(), name: 'Health', color: '#EF4444' },
   ];
   const s = { areas, checklists: [], runs: [], deleted: {} };
-  ['packing', 'leave-house', 'weekly-review', 'project-kickoff'].forEach((k) => {
-    s.checklists.push(fromTemplate(TEMPLATES.find((t) => t.key === k), areas));
+  ['packing', 'leave-house', 'weekly-review', 'project-kickoff'].forEach((k, i) => {
+    const c = fromTemplate(TEMPLATES.find((t) => t.key === k), areas);
+    c.position = i;
+    s.checklists.push(c);
   });
   return s;
 }
@@ -152,8 +154,15 @@ function newList({ name, icon = '📋', color, type = 'doconfirm', priority = 'n
   return {
     id: uid(), name, icon, color: color || COLORS[state ? state.checklists.length % COLORS.length : 0],
     type, priority, areaId, team, notes: '', pausePoints: pausePoints || [pp('Items', '', [])],
-    version: 1, createdAt: now, updatedAt: now, feedback: [],
+    version: 1, createdAt: now, updatedAt: now, feedback: [], position: nextPosition(),
   };
+}
+
+function nextPosition() {
+  return state ? state.checklists.reduce((m, c) => Math.max(m, c.position ?? 0), -1) + 1 : 0;
+}
+function sortedLists() {
+  return state.checklists.slice().sort((a, b) => (a.position ?? 0) - (b.position ?? 0) || a.createdAt - b.createdAt);
 }
 
 function fromTemplate(tpl, areas = state.areas) {
@@ -169,6 +178,12 @@ function migrate(s) {
   s.areas = s.areas || [];
   s.runs = s.runs || [];
   s.deleted = s.deleted || {};
+  // Lists from before manual ordering existed get positions from the old sort (priority, then age).
+  if (s.checklists.some((c) => typeof c.position !== 'number')) {
+    s.checklists.slice()
+      .sort((a, b) => (LIST_PRIORITY_RANK[a.priority] ?? 1) - (LIST_PRIORITY_RANK[b.priority] ?? 1) || (a.createdAt || 0) - (b.createdAt || 0))
+      .forEach((c, i) => { c.position = i; });
+  }
   s.checklists.forEach((c, i) => {
     if (!c.color) c.color = COLORS[i % COLORS.length];
     if (!c.icon) c.icon = '📋';
@@ -329,7 +344,7 @@ function applyState(next) {
 function safeRender() {
   const a = document.activeElement;
   const typing = a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName);
-  if (typing || $sheet.classList.contains('open') || ['edit', 'run'].includes(ui.view)) { pendingRender = true; return; }
+  if (typing || drag.active || drag.pending || $sheet.classList.contains('open') || ['edit', 'run'].includes(ui.view)) { pendingRender = true; return; }
   render();
 }
 
@@ -503,19 +518,16 @@ function renderNav() {
 /* ---------------- Home ---------------- */
 
 function renderHome() {
-  let lists = state.checklists.slice();
+  let lists = sortedLists();
   if (ui.area !== 'all') lists = lists.filter((c) => c.areaId === ui.area);
-  lists.sort((a, b) => LIST_PRIORITY_RANK[a.priority] - LIST_PRIORITY_RANK[b.priority] || a.createdAt - b.createdAt);
+  if (!lists.length) ui.arranging = false;
   const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 
   $main.innerHTML = `
-    <div class="screen">
+    <div class="screen home-screen ${ui.arranging ? 'arranging' : ''}">
       <header class="screen-head">
         <div><div class="eyebrow">${esc(today)}</div><h1>My Lists</h1></div>
-        <div class="head-actions">
-          ${cloudButtonHtml()}
-          <button class="round-btn" data-action="menu" aria-label="More">•••</button>
-        </div>
+        <div class="head-actions">${headActionsHtml()}</div>
       </header>
 
       <form class="new-list" data-form="new-list">
@@ -540,6 +552,12 @@ function renderHome() {
     </div>`;
 }
 
+function headActionsHtml() {
+  return ui.arranging
+    ? '<button class="done-pill" data-action="arrange-done">Done</button>'
+    : `${cloudButtonHtml()}<button class="round-btn" data-action="menu" aria-label="More">•••</button>`;
+}
+
 function tileHtml(c) {
   const items = itemsOf(c);
   const done = items.filter((i) => i.done).length;
@@ -548,7 +566,8 @@ function tileHtml(c) {
   const pct = items.length ? (done / items.length) * 100 : 0;
   const sub = !items.length ? 'Empty' : left === 0 ? 'All done ✓' : mustLeft ? `${mustLeft} must-do left` : `${done} of ${items.length}`;
   return `
-    <button class="tile" style="--c:${esc(c.color)}" data-action="open" data-id="${c.id}">
+    <div class="tile" role="button" tabindex="0" style="--c:${esc(c.color)}" data-action="open" data-id="${c.id}">
+      <button class="tile-x" data-action="tile-remove" data-id="${c.id}" aria-label="Remove ${esc(c.name)}">✕</button>
       <div class="tile-top">
         <span class="tile-icon">${esc(c.icon)}</span>
         ${c.priority === 'high' ? '<span class="tile-star" title="High priority">★</span>' : ''}
@@ -557,7 +576,7 @@ function tileHtml(c) {
       <div class="tile-name">${esc(c.name)}</div>
       <div class="tile-bar"><div style="width:${pct}%"></div></div>
       <div class="tile-sub">${sub}</div>
-    </button>`;
+    </div>`;
 }
 
 /* ---------------- List detail ---------------- */
@@ -988,7 +1007,7 @@ const HOW_TO_STEPS = [
   ['Check items off', 'Tap an item to check it. Step-by-step lists get a ▶ Step button.'],
   ['Log & reset', 'When everything’s done, log it and note anything to improve.'],
   ['Revise', 'Use your notes to tweak the list. Good checklists evolve.'],
-  ['Organize', 'Use area chips and colors to separate lists. Set priority to High to pin a list to the top.'],
+  ['Organize', 'Use area chips and colors to separate lists. Press and hold a list to drag it into place or remove it.'],
 ];
 
 function renderGuide() {
@@ -1083,6 +1102,7 @@ function openMenu() {
     ${sheetHead('More')}
     <div class="rows">
       ${sync.enabled ? `<button class="row-btn" data-action="sync-sheet"><span>☁️</span>${sync.session ? 'Sync: on' : 'Sync across devices'}<span class="chev-r">›</span></button>` : ''}
+      <button class="row-btn" data-action="arrange-start"><span>↕️</span>Rearrange lists<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="manage-areas"><span>🏷️</span>Manage areas<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="templates"><span>✨</span>Templates<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="export"><span>💾</span>Back up (export)<span class="chev-r">›</span></button>
@@ -1247,14 +1267,24 @@ const refreshSettings = () => { save(); render(); openListSettings(); };
 
 const actions = {
   nav: (el) => {
-    const go = () => { $sheet.classList.remove('open'); $sheet.innerHTML = ''; ui.view = el.dataset.view; ui.run = null; render(); };
+    const go = () => { $sheet.classList.remove('open'); $sheet.innerHTML = ''; ui.view = el.dataset.view; ui.run = null; ui.arranging = false; render(); };
     if (ui.view === 'run' && ui.run && ui.run.stage !== 'finished') {
       return confirmSheet('Leave this run?', 'Your progress in this run won’t be saved.', 'Leave', go, true);
     }
     go();
   },
   area: (el) => { ui.area = el.dataset.id; render(); },
-  open: (el) => openList(el.dataset.id),
+  open: (el) => { if (!ui.arranging) openList(el.dataset.id); },
+  'arrange-start': () => { $sheet.classList.remove('open'); $sheet.innerHTML = ''; ui.arranging = true; render(); toast('Drag to move · ✕ to remove'); },
+  'arrange-done': () => { ui.arranging = false; render(); },
+  'tile-remove': (el) => {
+    const c = listById(el.dataset.id);
+    if (!c) return;
+    confirmSheet(`Delete “${c.name}”?`, 'This removes the list from all your devices.', 'Delete', () => {
+      state.checklists = state.checklists.filter((x) => x.id !== c.id);
+      save(); render(); toast('Deleted');
+    }, true);
+  },
   menu: () => openMenu(),
   templates: () => openTemplates(),
   'use-template': (el) => {
@@ -1316,7 +1346,7 @@ const actions = {
   },
   duplicate: () => {
     const copy = JSON.parse(JSON.stringify(currentList()));
-    Object.assign(copy, { id: uid(), name: copy.name + ' copy', version: 1, createdAt: Date.now(), updatedAt: Date.now(), feedback: [] });
+    Object.assign(copy, { id: uid(), name: copy.name + ' copy', version: 1, createdAt: Date.now(), updatedAt: Date.now(), feedback: [], position: nextPosition() });
     copy.pausePoints.forEach((p) => { p.id = uid(); p.items.forEach((i) => { i.id = uid(); i.done = false; }); });
     state.checklists.push(copy);
     save();
@@ -1480,10 +1510,154 @@ const forms = {
   },
 };
 
+/* ---------------- Rearranging tiles (press and hold, then drag) ---------------- */
+
+const drag = { pending: null, active: null };
+let suppressClickUntil = 0;
+
+function updateArrangeChrome() {
+  document.querySelector('.home-screen')?.classList.toggle('arranging', !!ui.arranging);
+  const head = document.querySelector('.home-screen .head-actions');
+  if (head) head.innerHTML = headActionsHtml();
+}
+
+function cancelPending() {
+  if (drag.pending) { clearTimeout(drag.pending.timer); drag.pending = null; }
+}
+
+document.addEventListener('pointerdown', (e) => {
+  if (ui.view !== 'home' || e.button > 0 || drag.active) return;
+  if (e.target.closest('.tile-x')) return;
+  const el = e.target.closest('.tile[data-id]');
+  if (!el) return;
+  cancelPending();
+  drag.pending = {
+    el, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY,
+    // Already arranging: a short hold picks the tile up. Otherwise a long press starts arranging.
+    timer: setTimeout(startDrag, ui.arranging ? 150 : 450),
+  };
+});
+
+function startDrag() {
+  const p = drag.pending;
+  drag.pending = null;
+  if (!p || !p.el.isConnected) return;
+  if (navigator.vibrate) navigator.vibrate(12);
+  if (!ui.arranging) {
+    ui.arranging = true;
+    updateArrangeChrome(); // update in place so the finger keeps hold of this tile
+    toast('Drag to move · ✕ to remove');
+  }
+  const r = p.el.getBoundingClientRect();
+  drag.active = { el: p.el, pointerId: p.pointerId, offX: p.x - r.left, offY: p.y - r.top, x: p.x, y: p.y, raf: 0 };
+  p.el.classList.add('dragging');
+  positionDragged();
+  drag.active.raf = requestAnimationFrame(autoScroll);
+}
+
+// Keep the lifted tile under the finger, measured from its slot in the grid.
+function positionDragged() {
+  const d = drag.active;
+  const box = d.el.parentElement.getBoundingClientRect();
+  const left = box.left + d.el.offsetLeft;
+  const top = box.top + d.el.offsetTop;
+  d.el.style.transform = `translate(${d.x - d.offX - left}px, ${d.y - d.offY - top}px) scale(1.05)`;
+}
+
+// If the finger is over another tile's slot, move the lifted tile there and slide the others.
+function reorderUnderPointer() {
+  const d = drag.active;
+  const grid = d.el.parentElement;
+  const b = grid.getBoundingClientRect();
+  const px = d.x - b.left;
+  const py = d.y - b.top;
+  const tiles = [...grid.querySelectorAll('.tile[data-id]')];
+  const target = tiles.find((t) => t !== d.el && px >= t.offsetLeft && px <= t.offsetLeft + t.offsetWidth && py >= t.offsetTop && py <= t.offsetTop + t.offsetHeight);
+  if (!target) return;
+  const before = new Map(tiles.map((t) => [t, [t.offsetLeft, t.offsetTop]]));
+  if (tiles.indexOf(d.el) < tiles.indexOf(target)) target.after(d.el);
+  else target.before(d.el);
+  tiles.forEach((t) => {
+    if (t === d.el) return;
+    const [x0, y0] = before.get(t);
+    const dx = x0 - t.offsetLeft;
+    const dy = y0 - t.offsetTop;
+    if (dx || dy) t.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: 180, easing: 'ease-out' });
+  });
+}
+
+// Scroll the page while holding a tile near the top or bottom edge.
+function autoScroll() {
+  const d = drag.active;
+  if (!d) return;
+  const edge = 90;
+  let dy = 0;
+  if (d.y < edge) dy = -Math.ceil((edge - d.y) / 6);
+  else if (d.y > innerHeight - edge) dy = Math.ceil((d.y - (innerHeight - edge)) / 6);
+  if (dy) {
+    window.scrollBy(0, dy);
+    reorderUnderPointer();
+    positionDragged();
+  }
+  d.raf = requestAnimationFrame(autoScroll);
+}
+
+function endDrag() {
+  const d = drag.active;
+  drag.active = null;
+  cancelAnimationFrame(d.raf);
+  const el = d.el;
+  const r0 = el.getBoundingClientRect();
+  el.classList.remove('dragging');
+  el.style.transform = '';
+  const r1 = el.getBoundingClientRect();
+  el.animate([{ transform: `translate(${r0.left - r1.left}px, ${r0.top - r1.top}px)` }, { transform: 'none' }], { duration: 160, easing: 'ease-out' });
+  suppressClickUntil = Date.now() + 400;
+  applyOrder([...el.parentElement.querySelectorAll('.tile[data-id]')].map((t) => t.dataset.id));
+  if (pendingRender) setTimeout(safeRender, 250);
+}
+
+// Save the new order. With an area filter on, only the visible lists swap places among themselves.
+function applyOrder(ids) {
+  sortedLists().forEach((c, i) => { c.position = i; });
+  const lists = ids.map(listById).filter(Boolean);
+  const slots = lists.map((c) => c.position).sort((a, b) => a - b);
+  lists.forEach((c, i) => { c.position = slots[i]; });
+  save();
+}
+
+document.addEventListener('pointermove', (e) => {
+  const p = drag.pending;
+  if (p && e.pointerId === p.pointerId) {
+    p.x = e.clientX;
+    p.y = e.clientY;
+    if (Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 8) cancelPending(); // it's a scroll or swipe
+    return;
+  }
+  const d = drag.active;
+  if (!d || e.pointerId !== d.pointerId) return;
+  d.x = e.clientX;
+  d.y = e.clientY;
+  reorderUnderPointer();
+  positionDragged();
+});
+
+const endPointer = (e) => {
+  if (drag.pending && e.pointerId === drag.pending.pointerId) cancelPending();
+  if (drag.active && e.pointerId === drag.active.pointerId) endDrag();
+};
+document.addEventListener('pointerup', endPointer);
+document.addEventListener('pointercancel', endPointer);
+// While a tile is lifted, stop the page from scrolling under the finger.
+document.addEventListener('touchmove', (e) => { if (drag.active) e.preventDefault(); }, { passive: false });
+// No long-press menus or text selection on tiles.
+document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('.tile')) e.preventDefault(); });
+
 /* ---------------- Events ---------------- */
 
 document.addEventListener('click', (e) => {
   if (e.target === $sheet) return closeSheet();
+  if (Date.now() < suppressClickUntil && e.target.closest('.tiles')) return;
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled) return;
   const fn = actions[el.dataset.action];
@@ -1524,6 +1698,11 @@ document.addEventListener('change', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $sheet.classList.contains('open')) return closeSheet();
+  if (e.key === 'Escape' && ui.arranging) return actions['arrange-done']();
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[role="button"][data-action]')) {
+    e.preventDefault();
+    return e.target.click();
+  }
   if (e.key === 'Enter' && ui.view === 'edit' && e.target.dataset.field === 'text' && e.target.dataset.item !== undefined) {
     e.preventDefault();
     const pi = +e.target.dataset.pp; const ii = +e.target.dataset.item;

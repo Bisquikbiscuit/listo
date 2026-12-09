@@ -8,7 +8,7 @@ Colorful, mobile-friendly checklists built around the ideas in Atul Gawande's *T
 - Create a list in one tap from the home screen, or start from a template
 - Big colorful list tiles, area chips (Home / Work / Health…) to separate lists
 - Tap to check items off; flag items as **Important** or **Must-do**
-- High-priority lists pin to the top
+- Press and hold a list to drag it into place or remove it
 - Light and dark mode; bottom tabs on phones, side rail on desktop
 
 ## Behind the scenes (from the book)

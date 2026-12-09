@@ -220,6 +220,28 @@ textarea.invalid { border-color: var(--must); }
 .tile-template .tile-icon { background: var(--bg); }
 .tile-template .tile-name { margin: 0; padding: 0; }
 
+/* Rearranging (press and hold) */
+.tiles { position: relative; }
+.tile { cursor: pointer; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+.tile-x {
+  display: none; position: absolute; top: -8px; left: -8px; z-index: 2;
+  width: 28px; height: 28px; padding: 0; border-radius: 50%; border: 2px solid var(--bg);
+  background: #374151; color: #fff; font-size: 12px; font-weight: 800; line-height: 1;
+  place-items: center;
+}
+.arranging .tile-x { display: grid; }
+.arranging .tile-template { display: none; }
+.arranging .tile { animation: wiggle .26s ease-in-out infinite alternate; }
+.arranging .tile:nth-child(2n) { animation-delay: -.13s; animation-direction: alternate-reverse; }
+@keyframes wiggle { from { transform: rotate(-1.1deg); } to { transform: rotate(1.1deg); } }
+.tile.dragging {
+  animation: none !important; transition: none; z-index: 10; pointer-events: none;
+  box-shadow: 0 20px 34px -12px rgba(0, 0, 0, .45);
+}
+.home-screen.arranging .new-list, .home-screen.arranging .chips { opacity: .35; pointer-events: none; }
+.done-pill { border: 0; background: var(--accent); color: #fff; font-weight: 700; font-size: 15px; padding: 9px 18px; border-radius: 999px; }
+@media (prefers-reduced-motion: reduce) { .arranging .tile { animation: none; } }
+
 /* ---------- List detail ---------- */
 .hero {
   --dark: color-mix(in srgb, var(--c) 72%, #000);
