@@ -225,7 +225,7 @@ function save() {
 
 const sync = {
   session: (() => { try { return JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { return null; } })(),
-  status: 'idle', error: '', lastSynced: 0, busy: false, again: false, timer: null, pendingEmail: '', authMode: 'signup',
+  status: 'idle', error: '', lastSynced: 0, busy: false, again: false, timer: null, pendingEmail: '', authMode: 'signin',
   get enabled() { return !!(SYNC_CONFIG.url && SYNC_CONFIG.anonKey); },
 };
 
