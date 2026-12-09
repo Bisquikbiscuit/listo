@@ -10,6 +10,11 @@
 
 // Storage key keeps its original name so lists saved under the app's old name carry over.
 const STORAGE_KEY = 'pausepoint.v1';
+const SESSION_KEY = 'listo.session';
+
+// Cloud sync (Supabase). The anon key is meant to be public: row-level security in the
+// database makes sure each signed-in user can only read and write their own data.
+const SYNC_CONFIG = { url: '', anonKey: '' };
 const PRIORITIES = { killer: 'Must-do', important: 'Important', routine: 'Normal' };
 const PRIORITY_CYCLE = { routine: 'important', important: 'killer', killer: 'routine' };
 const PRIORITY_RANK = { killer: 0, important: 1, routine: 2 };
@@ -120,7 +125,11 @@ const ui = {
   guideTab: 'book', editId: null, draft: null, run: null,
 };
 let state = load();
-if (!state) { state = seed(); save(); }
+let snapshot = new Map(); // "c:<id>" / "a:<id>" -> JSON of that list/area at last save
+let lastRunCount = 0;
+if (!state) { state = seed(); state.pristine = true; } // pristine = untouched starter lists
+snapshotState();
+persist();
 
 function seed() {
   const areas = [
@@ -128,7 +137,7 @@ function seed() {
     { id: uid(), name: 'Work', color: '#3B82F6' },
     { id: uid(), name: 'Health', color: '#EF4444' },
   ];
-  const s = { areas, checklists: [], runs: [] };
+  const s = { areas, checklists: [], runs: [], deleted: {} };
   ['packing', 'leave-house', 'weekly-review', 'project-kickoff'].forEach((k) => {
     s.checklists.push(fromTemplate(TEMPLATES.find((t) => t.key === k), areas));
   });
@@ -156,6 +165,7 @@ function fromTemplate(tpl, areas = state.areas) {
 function migrate(s) {
   s.areas = s.areas || [];
   s.runs = s.runs || [];
+  s.deleted = s.deleted || {};
   s.checklists.forEach((c, i) => {
     if (!c.color) c.color = COLORS[i % COLORS.length];
     if (!c.icon) c.icon = '📋';
@@ -176,7 +186,255 @@ function load() {
   } catch (e) { console.warn('Could not load saved data', e); }
   return null;
 }
-function save() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+function persist() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+
+function stripMeta(o) { const { modifiedAt, ...rest } = o; return rest; }
+function snapshotState() {
+  snapshot = new Map();
+  state.checklists.forEach((c) => snapshot.set('c:' + c.id, JSON.stringify(stripMeta(c))));
+  state.areas.forEach((a) => snapshot.set('a:' + a.id, JSON.stringify(stripMeta(a))));
+  lastRunCount = state.runs.length;
+}
+
+// Save to this device, stamping whatever changed so sync knows which version is newest.
+function save() {
+  const now = Date.now();
+  const seen = new Set();
+  let changed = false;
+  [['c:', state.checklists], ['a:', state.areas]].forEach(([prefix, arr]) => {
+    arr.forEach((o) => {
+      const k = prefix + o.id;
+      seen.add(k);
+      const json = JSON.stringify(stripMeta(o));
+      if (snapshot.get(k) !== json) { o.modifiedAt = now; snapshot.set(k, json); changed = true; }
+    });
+  });
+  for (const k of [...snapshot.keys()]) {
+    if (!seen.has(k)) { state.deleted[k.slice(2)] = now; snapshot.delete(k); changed = true; }
+  }
+  if (state.runs.length !== lastRunCount) { lastRunCount = state.runs.length; changed = true; }
+  if (changed) state.pristine = false;
+  persist();
+  if (changed) scheduleSync();
+}
+
+/* ---------------- Cloud sync ---------------- */
+
+const sync = {
+  session: (() => { try { return JSON.parse(localStorage.getItem(SESSION_KEY)); } catch (e) { return null; } })(),
+  status: 'idle', error: '', lastSynced: 0, busy: false, again: false, timer: null, pendingEmail: '',
+  get enabled() { return !!(SYNC_CONFIG.url && SYNC_CONFIG.anonKey); },
+};
+
+async function api(path, { method = 'GET', body, auth = true, headers = {} } = {}) {
+  const h = { apikey: SYNC_CONFIG.anonKey, 'Content-Type': 'application/json', ...headers };
+  if (auth) {
+    await ensureFreshToken();
+    h.Authorization = `Bearer ${sync.session.access_token}`;
+  }
+  const res = await fetch(SYNC_CONFIG.url.replace(/\/$/, '') + path, { method, headers: h, body: body ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  let json = null;
+  try { json = text ? JSON.parse(text) : null; } catch (e) { /* not JSON */ }
+  if (!res.ok) {
+    const err = new Error((json && (json.msg || json.message || json.error_description || json.error)) || `Error ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  return json;
+}
+
+function setSession(tok, email) {
+  sync.session = {
+    access_token: tok.access_token, refresh_token: tok.refresh_token,
+    expires_at: Date.now() + (tok.expires_in || 3600) * 1000,
+    email: email || tok.user?.email || sync.session?.email || '', user_id: tok.user?.id || sync.session?.user_id,
+  };
+  localStorage.setItem(SESSION_KEY, JSON.stringify(sync.session));
+}
+
+function signOutLocal() {
+  sync.session = null;
+  sync.status = 'idle';
+  localStorage.removeItem(SESSION_KEY);
+  updateCloudButton();
+}
+
+async function ensureFreshToken() {
+  if (!sync.session) throw new Error('Not signed in');
+  if (sync.session.expires_at - 60000 > Date.now()) return;
+  try {
+    const tok = await api('/auth/v1/token?grant_type=refresh_token', { method: 'POST', auth: false, body: { refresh_token: sync.session.refresh_token } });
+    setSession(tok);
+  } catch (e) {
+    if (e.status === 400 || e.status === 401) { signOutLocal(); toast('Signed out. Sign in again to keep syncing.'); }
+    throw e;
+  }
+}
+
+const cloudData = (s) => ({ areas: s.areas, checklists: s.checklists, runs: s.runs, deleted: s.deleted || {} });
+
+async function fetchRemote() {
+  const rows = await api('/rest/v1/listo_data?select=data');
+  return rows && rows[0] ? rows[0].data : null;
+}
+
+async function pushRemote(data) {
+  const body = { data, updated_at: new Date().toISOString() };
+  if (sync.session.user_id) body.user_id = sync.session.user_id;
+  await api('/rest/v1/listo_data?on_conflict=user_id', { method: 'POST', headers: { Prefer: 'resolution=merge-duplicates,return=minimal' }, body });
+}
+
+// Combine two copies: for each list/area keep the most recently changed version,
+// respect deletions, and keep every log entry from both.
+function mergeStates(local, remote) {
+  const deleted = { ...(remote.deleted || {}) };
+  Object.entries(local.deleted || {}).forEach(([id, t]) => { if (!deleted[id] || t > deleted[id]) deleted[id] = t; });
+  const mt = (o) => o.modifiedAt || o.updatedAt || o.createdAt || 0;
+  const mergeArr = (a = [], b = []) => {
+    const byId = new Map();
+    const order = [];
+    [...a, ...b].forEach((o) => {
+      const cur = byId.get(o.id);
+      if (!cur) order.push(o.id);
+      if (!cur || mt(o) > mt(cur)) byId.set(o.id, o);
+    });
+    return order.map((id) => byId.get(id)).filter((o) => !(deleted[o.id] && deleted[o.id] >= mt(o)));
+  };
+  const runs = new Map();
+  [...(remote.runs || []), ...(local.runs || [])].forEach((r) => runs.set(r.id, r));
+  return migrate(JSON.parse(JSON.stringify({
+    areas: mergeArr(local.areas, remote.areas),
+    checklists: mergeArr(local.checklists, remote.checklists),
+    runs: [...runs.values()].sort((x, y) => (x.finishedAt || 0) - (y.finishedAt || 0)),
+    deleted,
+  })));
+}
+
+let pendingRender = false;
+function applyState(next) {
+  state = next;
+  state.pristine = false;
+  snapshotState();
+  persist();
+  if (ui.view === 'list' && !listById(ui.listId)) ui.view = 'home';
+  safeRender();
+}
+
+// Re-render with synced data, unless that would interrupt typing or an open sheet.
+function safeRender() {
+  const a = document.activeElement;
+  const typing = a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName);
+  if (typing || $sheet.classList.contains('open') || ['edit', 'run'].includes(ui.view)) { pendingRender = true; return; }
+  render();
+}
+
+function scheduleSync(delay = 1200) {
+  if (!sync.enabled || !sync.session) return;
+  clearTimeout(sync.timer);
+  sync.timer = setTimeout(() => syncNow(), delay);
+}
+
+async function syncNow({ replaceLocal = false } = {}) {
+  if (!sync.enabled || !sync.session) return;
+  if (sync.busy) { sync.again = true; return; }
+  sync.busy = true;
+  setSyncStatus('syncing');
+  try {
+    const remote = await fetchRemote();
+    let merged;
+    if (!remote) merged = state;
+    else if (replaceLocal || state.pristine) merged = migrate(JSON.parse(JSON.stringify(remote)));
+    else merged = mergeStates(state, remote);
+    const mergedJson = JSON.stringify(cloudData(merged));
+    if (!remote || mergedJson !== JSON.stringify(cloudData(migrate(JSON.parse(JSON.stringify(remote)))))) await pushRemote(cloudData(merged));
+    if (merged !== state && mergedJson !== JSON.stringify(cloudData(state))) applyState(merged);
+    sync.lastSynced = Date.now();
+    setSyncStatus('ok');
+  } catch (e) {
+    console.warn('Sync failed', e);
+    setSyncStatus(sync.session ? 'error' : 'idle', navigator.onLine === false ? 'You’re offline' : e.message);
+  } finally {
+    sync.busy = false;
+    if (sync.again) { sync.again = false; scheduleSync(300); }
+  }
+}
+
+function setSyncStatus(status, error = '') {
+  sync.status = status;
+  sync.error = error;
+  updateCloudButton();
+}
+
+function cloudButtonHtml() {
+  if (!sync.enabled) return '';
+  const s = !sync.session ? 'off' : sync.status;
+  const title = { off: 'Sync is off', idle: 'Synced', ok: 'Synced', syncing: 'Syncing…', error: 'Sync problem' }[s];
+  return `<button class="round-btn cloud ${s}" data-action="sync-sheet" aria-label="${title}" title="${title}">${s === 'error' ? '!' : s === 'syncing' ? '↻' : '☁︎'}</button>`;
+}
+function updateCloudButton() {
+  document.querySelectorAll('.round-btn.cloud').forEach((b) => { b.outerHTML = cloudButtonHtml(); });
+}
+
+function timeAgo(ts) {
+  const s = Math.round((Date.now() - ts) / 1000);
+  if (s < 10) return 'just now';
+  if (s < 60) return `${s} seconds ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  return fmtDateTime(ts);
+}
+
+function openSyncSheet(step) {
+  if (sync.session) {
+    openSheet(`
+      ${sheetHead('Sync')}
+      <div class="sync-hero ${sync.status === 'error' ? 'error' : 'ok'}">${sync.status === 'error' ? '!' : '☁︎'}</div>
+      <p class="center" style="margin:0"><strong>${esc(sync.session.email)}</strong></p>
+      <p class="muted center small">${sync.status === 'error' ? `Couldn’t sync: ${esc(sync.error)}` : sync.lastSynced ? `Synced ${timeAgo(sync.lastSynced)}` : 'Your lists sync automatically.'}</p>
+      <div class="sheet-actions">
+        <button class="btn" data-action="sync-signout">Sign out</button>
+        <button class="btn primary" data-action="sync-now">Sync now</button>
+      </div>`);
+  } else if (step === 'code') {
+    openSheet(`
+      ${sheetHead('Sync')}
+      <div class="sync-hero">✉︎</div>
+      <p class="muted center">Enter the code we emailed to<br><strong>${esc(sync.pendingEmail)}</strong></p>
+      <form data-form="sync-verify">
+        <input class="input code-input" id="syncCode" inputmode="numeric" autocomplete="one-time-code" placeholder="••••••" maxlength="10" />
+        <button class="btn primary block" type="submit">Verify</button>
+      </form>
+      <button class="link center" data-action="sync-restart">Use a different email</button>`);
+    document.getElementById('syncCode').focus();
+  } else {
+    openSheet(`
+      ${sheetHead('Sync')}
+      <div class="sync-hero">☁︎</div>
+      <h3 class="center">Your lists on every device</h3>
+      <p class="muted center">Sign in with your email and we’ll send you a code. No password needed.</p>
+      <form data-form="sync-email">
+        <input class="input" id="syncEmail" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com" value="${esc(sync.pendingEmail)}" />
+        <button class="btn primary block" type="submit">Send code</button>
+      </form>`);
+  }
+}
+
+function askMergeOrReplace() {
+  openSheet(`
+    <h3 class="center">This device already has lists</h3>
+    <p class="muted center">Combine them with the lists in your account, or replace them with your account’s lists?</p>
+    <div class="sheet-actions">
+      <button class="btn" id="syncReplace">Replace</button>
+      <button class="btn primary" id="syncMerge">Combine</button>
+    </div>`);
+  const done = async (replaceLocal) => {
+    closeSheet();
+    await syncNow({ replaceLocal });
+    toast(sync.status === 'ok' ? 'Synced ✓' : 'Couldn’t sync. Try again from the ☁︎ button.');
+  };
+  document.getElementById('syncReplace').onclick = () => done(true);
+  document.getElementById('syncMerge').onclick = () => done(false);
+}
 
 const areaById = (id) => state.areas.find((a) => a.id === id);
 const listById = (id) => state.checklists.find((c) => c.id === id);
@@ -258,7 +516,10 @@ function renderHome() {
     <div class="screen">
       <header class="screen-head">
         <div><div class="eyebrow">${esc(today)}</div><h1>My Lists</h1></div>
-        <button class="round-btn" data-action="menu" aria-label="More">•••</button>
+        <div class="head-actions">
+          ${cloudButtonHtml()}
+          <button class="round-btn" data-action="menu" aria-label="More">•••</button>
+        </div>
       </header>
 
       <form class="new-list" data-form="new-list">
@@ -825,6 +1086,7 @@ function openMenu() {
   openSheet(`
     ${sheetHead('More')}
     <div class="rows">
+      ${sync.enabled ? `<button class="row-btn" data-action="sync-sheet"><span>☁️</span>${sync.session ? 'Sync: on' : 'Sync across devices'}<span class="chev-r">›</span></button>` : ''}
       <button class="row-btn" data-action="manage-areas"><span>🏷️</span>Manage areas<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="templates"><span>✨</span>Templates<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="export"><span>💾</span>Back up (export)<span class="chev-r">›</span></button>
@@ -1150,7 +1412,54 @@ const actions = {
   },
 };
 
+Object.assign(actions, {
+  'sync-sheet': () => openSyncSheet(),
+  'sync-restart': () => openSyncSheet('email'),
+  'sync-now': async () => { await syncNow(); if ($sheet.classList.contains('open')) openSyncSheet(); toast(sync.status === 'ok' ? 'Synced ✓' : 'Couldn’t sync'); },
+  'sync-signout': () => confirmSheet('Sign out?', 'Your lists stay on this device but will stop syncing.', 'Sign out', () => {
+    api('/auth/v1/logout', { method: 'POST' }).catch(() => {});
+    signOutLocal();
+    render();
+    toast('Signed out');
+  }, true),
+});
+
+async function withBusy(form, fn) {
+  const btn = form.querySelector('button[type="submit"]');
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'One moment…';
+  try { await fn(); } finally { if (btn.isConnected) { btn.disabled = false; btn.textContent = label; } }
+}
+
 const forms = {
+  'sync-email': (form) => withBusy(form, async () => {
+    const email = document.getElementById('syncEmail').value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(email)) return toast('Enter a valid email');
+    try {
+      await api('/auth/v1/otp', { method: 'POST', auth: false, body: { email, create_user: true } });
+      sync.pendingEmail = email;
+      openSyncSheet('code');
+    } catch (e) {
+      toast(e.status === 429 ? 'Too many emails. Wait a bit and try again.' : `Couldn’t send code: ${e.message}`);
+    }
+  }),
+  'sync-verify': (form) => withBusy(form, async () => {
+    const token = document.getElementById('syncCode').value.replace(/\s/g, '');
+    if (!token) return;
+    try {
+      const tok = await api('/auth/v1/verify', { method: 'POST', auth: false, body: { type: 'email', email: sync.pendingEmail, token } });
+      setSession(tok, sync.pendingEmail);
+    } catch (e) {
+      return toast('That code didn’t work. Check it and try again.');
+    }
+    let remote = null;
+    try { remote = await fetchRemote(); } catch (e) { /* handled by syncNow below */ }
+    if (remote && remote.checklists && remote.checklists.length && !state.pristine) return askMergeOrReplace();
+    closeSheet();
+    await syncNow();
+    toast(sync.status === 'ok' ? 'Signed in. Sync is on ✓' : 'Signed in, but couldn’t sync yet.');
+  }),
   'new-list': () => {
     const input = document.getElementById('newListName');
     const name = input.value.trim();
@@ -1184,7 +1493,7 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('submit', (e) => {
   const fn = forms[e.target.dataset.form];
-  if (fn) { e.preventDefault(); fn(); }
+  if (fn) { e.preventDefault(); fn(e.target); }
 });
 
 document.addEventListener('input', (e) => {
@@ -1256,6 +1565,7 @@ window.addEventListener('beforeunload', (e) => {
 
 let lastRendered = '';
 function render() {
+  pendingRender = false;
   document.body.dataset.view = ui.view;
   renderNav();
   ({ home: renderHome, list: renderList, edit: renderEditor, run: renderRun, log: renderLog, guide: renderGuide })[ui.view]();
@@ -1265,3 +1575,10 @@ function render() {
 }
 
 render();
+
+document.addEventListener('focusout', () => setTimeout(() => { if (pendingRender) safeRender(); }, 100));
+const syncIfVisible = () => { if (document.visibilityState === 'visible') syncNow(); };
+document.addEventListener('visibilitychange', syncIfVisible);
+window.addEventListener('online', syncIfVisible);
+setInterval(syncIfVisible, 60000);
+syncIfVisible();

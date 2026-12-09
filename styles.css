@@ -148,6 +148,23 @@ textarea.invalid { border-color: var(--must); }
 .empty-icon { font-size: 44px; margin-bottom: 8px; }
 .empty p { margin: 0; }
 
+/* ---------- Sync ---------- */
+.head-actions { display: flex; gap: 8px; align-items: center; }
+.round-btn.cloud { font-size: 17px; letter-spacing: 0; font-weight: 800; }
+.round-btn.cloud.off { color: var(--muted); }
+.round-btn.cloud.ok, .round-btn.cloud.idle { color: var(--ok); }
+.round-btn.cloud.syncing { color: var(--accent); animation: spin 1s linear infinite; }
+.round-btn.cloud.error { color: #fff; background: var(--imp); }
+@keyframes spin { to { transform: rotate(360deg); } }
+.sync-hero {
+  width: 72px; height: 72px; margin: 6px auto 12px; border-radius: 22px; display: grid; place-items: center;
+  font-size: 34px; color: #fff; background: linear-gradient(135deg, #3B82F6, #8B5CF6);
+}
+.sync-hero.ok { background: linear-gradient(135deg, #10B981, #0EA5E9); }
+.sync-hero.error { background: var(--imp); font-weight: 800; }
+.code-input { text-align: center; font-size: 26px !important; letter-spacing: .3em; font-weight: 700; }
+.btn:disabled { opacity: .6; }
+
 /* ---------- Home ---------- */
 .new-list {
   display: flex; align-items: center; gap: 10px; background: var(--card); border-radius: 16px;
