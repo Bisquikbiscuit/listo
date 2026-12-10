@@ -9,6 +9,7 @@ Colorful, mobile-friendly checklists built around the ideas in Atul Gawande's *T
 - Big colorful list tiles, area chips (Home / Work / Health…) to separate lists
 - Tap to check items off; flag items as **Important** or **Must-do**
 - Press and hold a list to drag it into place or remove it
+- **Focus timer:** Pomodoro on any task; spin the dial (1–60 min, default 25), 5-min breaks, longer break every 4th
 - **Calendar:** give tasks due dates, schedule whole lists, repeat daily / weekdays / weekly / monthly
 - Light and dark mode; bottom tabs on phones, side rail on desktop
 

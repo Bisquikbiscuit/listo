@@ -652,8 +652,9 @@ function rowHtml(i) {
   return `
     <li class="todo p-${i.priority} ${i.done ? 'done' : ''}" data-action="toggle-item" data-id="${i.id}">
       <span class="check"></span>
-      <span class="todo-text">${esc(i.text)}${i.due ? `<small class="todo-sub">${dueChipHtml(i)}</small>` : ''}</span>
+      <span class="todo-text">${esc(i.text)}${i.due || i.pomos ? `<small class="todo-sub">${dueChipHtml(i)}${i.pomos ? `<span class="pomo-count">◷ ${i.pomos}</span>` : ''}</small>` : ''}</span>
       ${i.priority !== 'routine' ? `<span class="tag p-${i.priority}">${PRIORITIES[i.priority]}</span>` : ''}
+      ${i.done ? '' : `<button class="row-timer" data-action="focus-item" data-id="${i.id}" aria-label="Focus timer">${ICON.stopwatch}</button>`}
     </li>`;
 }
 
@@ -1011,6 +1012,7 @@ const HOW_TO_STEPS = [
   ['Keep it short', '5–9 items. Only what matters and is easy to forget.'],
   ['Check items off', 'Tap an item to check it. Step-by-step lists get a ▶ Step button.'],
   ['Log & reset', 'When everything’s done, log it and note anything to improve.'],
+  ['Focus', 'Tap the faint stopwatch on a task to start a Pomodoro timer: spin the dial (25 min by default), then take a 5-minute break.'],
   ['Plan it', 'In a list, tap Edit then 📅 to give an item a due date, or use ⚙︎ → Put on calendar for the whole list. Both can repeat.'],
   ['Revise', 'Use your notes to tweak the list. Good checklists evolve.'],
   ['Organize', 'Use area chips and colors to separate lists. Press and hold a list to drag it into place or remove it.'],
@@ -1108,6 +1110,7 @@ function openMenu() {
     ${sheetHead('More')}
     <div class="rows">
       ${sync.enabled ? `<button class="row-btn" data-action="sync-sheet"><span>☁️</span>${sync.session ? 'Sync: on' : 'Sync across devices'}<span class="chev-r">›</span></button>` : ''}
+      <button class="row-btn" data-action="focus-blank"><span>⏱️</span>Focus timer<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="arrange-start"><span>↕️</span>Rearrange lists<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="manage-areas"><span>🏷️</span>Manage areas<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="templates"><span>✨</span>Templates<span class="chev-r">›</span></button>
@@ -1751,6 +1754,7 @@ function agendaTaskHtml({ c, item }) {
       <span class="check"></span>
       <span class="todo-text">${esc(item.text)}<small class="todo-sub">${esc(meta.join(' · '))}</small></span>
       ${item.priority !== 'routine' ? `<span class="tag p-${item.priority}">${PRIORITIES[item.priority]}</span>` : ''}
+      ${item.done ? '' : `<button class="row-timer" data-action="focus-item" data-id="${item.id}" aria-label="Focus timer">${ICON.stopwatch}</button>`}
       <button class="mini" data-action="schedule-item" data-id="${item.id}" aria-label="Edit date">📅</button>
     </li>`;
 }
@@ -1901,6 +1905,313 @@ forms['cal-new-task'] = () => {
   closeSheet();
   toast(`Added to ${c.name}`);
 };
+
+/* ---------------- Focus timer (Pomodoro) ---------------- */
+
+// Focus for 25 minutes (adjustable 1–60 by spinning the dial), then a 5-minute break.
+// Every 4th break is a longer 15-minute break. The timer is stored on this device only
+// and keeps time from an end timestamp, so it survives closing or backgrounding the app.
+
+const TIMER_KEY = 'listo.timer';
+const FOCUS_MIN_KEY = 'listo.focusMin';
+const BREAK_MIN = 5;
+const LONG_BREAK_MIN = 15;
+const LONG_EVERY = 4;
+const DIAL_R = 118;
+const DIAL_C = 2 * Math.PI * DIAL_R;
+
+const ICON = {
+  stopwatch: '<svg viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.8"/><path d="M10 2.5h4"/><path d="M12 2.5V6"/></svg>',
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5.2v13.6a.8.8 0 0 0 1.2.7l10.6-6.8a.8.8 0 0 0 0-1.4L9.2 4.5A.8.8 0 0 0 8 5.2z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><rect x="6.5" y="5" width="4" height="14" rx="1.3"/><rect x="13.5" y="5" width="4" height="14" rx="1.3"/></svg>',
+  reset: '<svg class="stroke" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4h4"/></svg>',
+  skip: '<svg viewBox="0 0 24 24"><path d="M5 6.2v11.6a.8.8 0 0 0 1.2.7l8.6-5.8a.8.8 0 0 0 0-1.4L6.2 5.5A.8.8 0 0 0 5 6.2z"/><rect x="16.5" y="5.5" width="3" height="13" rx="1.2"/></svg>',
+};
+
+let timer = (() => { try { return JSON.parse(localStorage.getItem(TIMER_KEY)); } catch (e) { return null; } })();
+let focusOpen = false;
+let timerInterval = null;
+let audioCtx = null;
+let wakeLock = null;
+const $focus = document.getElementById('focus');
+const $pill = document.getElementById('focusPill');
+
+const lastFocusMin = () => Math.min(60, Math.max(1, Number(localStorage.getItem(FOCUS_MIN_KEY)) || 25));
+function saveTimer() {
+  if (timer) localStorage.setItem(TIMER_KEY, JSON.stringify(timer));
+  else localStorage.removeItem(TIMER_KEY);
+}
+const timerActive = () => !!(timer && (timer.endAt || timer.pausedLeft != null));
+const timerTask = () => (timer && timer.itemId ? findItemAnywhere(timer.itemId) : null);
+
+function remainingMs() {
+  if (!timer) return 0;
+  if (timer.endAt) return Math.max(0, timer.endAt - Date.now());
+  if (timer.pausedLeft != null) return timer.pausedLeft;
+  return timer.phase === 'focus' ? timer.focusMin * 60000 : timer.total;
+}
+
+function fmtClock(ms) {
+  const s = Math.ceil(ms / 1000);
+  return `${Math.floor(s / 60)}:${pad2(s % 60)}`;
+}
+
+function openFocusFor(itemId) {
+  $sheet.classList.remove('open');
+  $sheet.innerHTML = '';
+  if (timerActive() && timer.itemId !== itemId) {
+    toast('Finish or end the current timer first');
+  } else if (!timer || timer.itemId !== itemId) {
+    const m = lastFocusMin();
+    timer = { itemId, phase: 'focus', focusMin: m, total: m * 60000, endAt: null, pausedLeft: null, count: 0, msg: '' };
+    saveTimer();
+  }
+  focusOpen = true;
+  renderFocus();
+  updatePill();
+  startTicking();
+}
+
+function renderFocus() {
+  document.body.classList.toggle('focus-open', focusOpen && !!timer);
+  if (!focusOpen || !timer) {
+    $focus.classList.remove('open');
+    $focus.innerHTML = '';
+    releaseWake();
+    return;
+  }
+  const f = timerTask();
+  const isBreak = timer.phase !== 'focus';
+  const running = !!timer.endAt;
+  const paused = timer.pausedLeft != null;
+  const settable = !running && !paused && !isBreak;
+  const color = isBreak ? '#10B981' : f ? f.c.color : '#6366F1';
+  const inCycle = timer.phase === 'longbreak' ? LONG_EVERY : timer.count % LONG_EVERY;
+  const label = settable ? 'Spin to set' : paused ? 'Paused' : timer.phase === 'longbreak' ? 'Long break' : isBreak ? 'Break' : 'Focus';
+  const ticks = Array.from({ length: 60 }, (_, i) => `<line class="${i % 5 ? '' : 'major'}" x1="150" y1="${i % 5 ? 7 : 3}" x2="150" y2="14" transform="rotate(${i * 6} 150 150)"/>`).join('');
+
+  let left = '<span class="focus-btn ghost"></span>';
+  let center = `<button class="focus-btn primary" data-action="focus-start" aria-label="Start">${ICON.play}</button>`;
+  let right = '<span class="focus-btn ghost"></span>';
+  if (running) center = `<button class="focus-btn primary" data-action="focus-pause" aria-label="Pause">${ICON.pause}</button>`;
+  if (paused) center = `<button class="focus-btn primary" data-action="focus-resume" aria-label="Resume">${ICON.play}</button>`;
+  if (!isBreak && (running || paused)) left = `<button class="focus-btn" data-action="focus-reset" aria-label="Reset">${ICON.reset}</button>`;
+  if (isBreak) right = `<button class="focus-btn" data-action="focus-skip" aria-label="Skip break">${ICON.skip}</button>`;
+
+  $focus.innerHTML = `
+    <div class="focus-panel" style="--c:${esc(color)}">
+      <div class="focus-top">
+        <button class="focus-icon" data-action="focus-minimize" aria-label="Minimize">⌄</button>
+        <div class="focus-task">${f ? `${esc(f.c.icon)} ${esc(f.item.text)}` : 'Focus'}</div>
+        <button class="focus-icon" data-action="focus-end" aria-label="End timer">✕</button>
+      </div>
+      <div class="dial-wrap ${settable ? 'settable' : ''}">
+        <svg class="dial" id="dial" viewBox="0 0 300 300" aria-hidden="true">
+          <g class="dial-ticks">${ticks}</g>
+          <circle class="dial-track" cx="150" cy="150" r="${DIAL_R}"/>
+          <circle class="dial-arc" id="dialArc" cx="150" cy="150" r="${DIAL_R}" stroke-dasharray="${DIAL_C}"/>
+          <circle class="dial-knob" id="dialKnob" r="13"/>
+        </svg>
+        <div class="dial-center">
+          <div class="dial-time" id="dialTime"></div>
+          <div class="dial-label">${label}</div>
+        </div>
+      </div>
+      <div class="focus-dots" aria-label="${inCycle} of ${LONG_EVERY} sessions">${Array.from({ length: LONG_EVERY }, (_, i) => `<i class="${i < inCycle ? 'on' : ''}"></i>`).join('')}</div>
+      <p class="focus-msg">${esc(timer.msg || '')}</p>
+      <div class="focus-actions">${left}${center}${right}</div>
+      ${f && !f.item.done && timer.count ? '<button class="focus-link" data-action="focus-done-task">✓ Mark task done</button>' : ''}
+    </div>`;
+  $focus.classList.add('open');
+  updateFocusLive();
+  if (settable) document.getElementById('dial').addEventListener('pointerdown', dialDown);
+  if (running) requestWake(); else releaseWake();
+}
+
+function setDial(frac) {
+  const arc = document.getElementById('dialArc');
+  const knob = document.getElementById('dialKnob');
+  if (!arc) return;
+  arc.setAttribute('stroke-dashoffset', DIAL_C * (1 - Math.min(1, frac)));
+  const a = Math.min(1, frac) * 2 * Math.PI;
+  knob.setAttribute('cx', 150 + DIAL_R * Math.sin(a));
+  knob.setAttribute('cy', 150 - DIAL_R * Math.cos(a));
+}
+
+function updateFocusLive() {
+  if (!focusOpen || !timer) return;
+  const t = document.getElementById('dialTime');
+  if (!t) return;
+  const rem = remainingMs();
+  t.textContent = fmtClock(rem);
+  setDial(rem / 3600000); // the dial face is 60 minutes
+}
+
+// Spin the dial: the angle around the face sets the focus length in whole minutes.
+function dialPoint(e) {
+  const r = document.getElementById('dial').getBoundingClientRect();
+  return [((e.clientX - r.left) / r.width) * 300, ((e.clientY - r.top) / r.height) * 300];
+}
+function dialDown(e) {
+  const svg = e.currentTarget;
+  const [x, y] = dialPoint(e);
+  if (Math.hypot(x - 150, y - 150) < 70) return; // ignore taps on the time in the middle
+  e.preventDefault();
+  svg.setPointerCapture(e.pointerId);
+  svg.classList.add('dragging');
+  dialSet(x, y);
+  svg.onpointermove = (ev) => dialSet(...dialPoint(ev));
+  svg.onpointerup = svg.onpointercancel = () => {
+    svg.onpointermove = null;
+    svg.classList.remove('dragging');
+    localStorage.setItem(FOCUS_MIN_KEY, timer.focusMin);
+    saveTimer();
+  };
+}
+function dialSet(x, y) {
+  const deg = ((Math.atan2(x - 150, -(y - 150)) * 180) / Math.PI + 360) % 360;
+  const prev = timer.focusMin;
+  let m = Math.round(deg / 6);
+  if (m === 0) m = prev > 30 ? 60 : 1;
+  if (prev >= 50 && m <= 10) m = 60; // don't wrap past the top
+  else if (prev <= 10 && m >= 50) m = 1;
+  m = Math.min(60, Math.max(1, m));
+  if (m !== prev) {
+    timer.focusMin = m;
+    timer.total = m * 60000;
+    if (navigator.vibrate) navigator.vibrate(3);
+  }
+  updateFocusLive();
+}
+
+function startTicking() {
+  if (!timerInterval) timerInterval = setInterval(tick, 250);
+}
+function tick() {
+  if (!timer) { clearInterval(timerInterval); timerInterval = null; return; }
+  if (timer.endAt && Date.now() >= timer.endAt) phaseComplete();
+  updateFocusLive();
+  updatePill();
+}
+
+function toFocusIdle(msg) {
+  timer.phase = 'focus';
+  timer.endAt = null;
+  timer.pausedLeft = null;
+  timer.total = timer.focusMin * 60000;
+  timer.msg = msg;
+}
+
+function phaseComplete() {
+  const endedAt = timer.endAt;
+  chime();
+  if (navigator.vibrate) navigator.vibrate([120, 80, 120]);
+  if (timer.phase === 'focus') {
+    timer.count += 1;
+    const f = timerTask();
+    if (f) { f.item.pomos = (f.item.pomos || 0) + 1; save(); safeRender(); }
+    const long = timer.count % LONG_EVERY === 0;
+    const len = (long ? LONG_BREAK_MIN : BREAK_MIN) * 60000;
+    timer.phase = long ? 'longbreak' : 'break';
+    timer.total = len;
+    timer.endAt = endedAt + len; // the break started when focus ended, even if the app was closed
+    timer.msg = long ? `${LONG_EVERY} sessions done. Take a longer break.` : 'Nice work. Take a short break.';
+    if (timer.endAt <= Date.now()) toFocusIdle('Break’s over. Ready for another?');
+  } else {
+    toFocusIdle('Break’s over. Ready for another?');
+  }
+  saveTimer();
+  renderFocus();
+}
+
+function updatePill() {
+  const show = !!timer && !focusOpen;
+  $pill.classList.toggle('show', show);
+  document.body.classList.toggle('has-pill', show);
+  if (!show) return;
+  const isBreak = timer.phase !== 'focus';
+  const text = timerActive() ? fmtClock(remainingMs()) : 'Ready';
+  $pill.innerHTML = `<span class="pill-dot ${isBreak ? 'break' : ''} ${timer.endAt ? 'live' : ''}"></span>${text}${timer.pausedLeft != null ? '<span class="pill-paused">paused</span>' : ''}`;
+}
+
+function endTimer() {
+  timer = null;
+  saveTimer();
+  focusOpen = false;
+  renderFocus();
+  updatePill();
+}
+
+// A soft three-note chime. Browsers only allow sound after a tap, so it's unlocked on Start.
+function ensureAudio() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch (e) { /* no audio */ }
+}
+function chime() {
+  if (!audioCtx || document.visibilityState !== 'visible') return;
+  const now = audioCtx.currentTime;
+  [[0, 880], [0.18, 1175], [0.36, 1568]].forEach(([t, freq]) => {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    o.type = 'sine';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, now + t);
+    g.gain.exponentialRampToValueAtTime(0.16, now + t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + t + 0.7);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(now + t);
+    o.stop(now + t + 0.75);
+  });
+}
+
+// Keep the screen awake while a session runs with the timer open (where supported).
+async function requestWake() {
+  if (wakeLock || !('wakeLock' in navigator)) return;
+  try { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } catch (e) { wakeLock = null; }
+}
+function releaseWake() {
+  if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && timer) {
+    tick();
+    if (focusOpen && timer.endAt) requestWake();
+  }
+});
+
+Object.assign(actions, {
+  'focus-item': (el) => openFocusFor(el.dataset.id),
+  'focus-blank': () => openFocusFor(null),
+  'focus-open': () => { focusOpen = true; renderFocus(); updatePill(); },
+  'focus-minimize': () => { focusOpen = false; renderFocus(); updatePill(); },
+  'focus-start': () => {
+    ensureAudio();
+    timer.total = timer.focusMin * 60000;
+    timer.endAt = Date.now() + timer.total;
+    timer.pausedLeft = null;
+    timer.msg = '';
+    localStorage.setItem(FOCUS_MIN_KEY, timer.focusMin);
+    saveTimer(); startTicking(); renderFocus();
+  },
+  'focus-pause': () => { timer.pausedLeft = remainingMs(); timer.endAt = null; saveTimer(); renderFocus(); },
+  'focus-resume': () => { ensureAudio(); timer.endAt = Date.now() + timer.pausedLeft; timer.pausedLeft = null; saveTimer(); renderFocus(); },
+  'focus-reset': () => { toFocusIdle(''); saveTimer(); renderFocus(); },
+  'focus-skip': () => { toFocusIdle('Ready when you are.'); saveTimer(); renderFocus(); },
+  'focus-end': () => {
+    if (timerActive()) confirmSheet('End this timer?', 'The current session won’t count.', 'End', endTimer, true);
+    else endTimer();
+  },
+  'focus-done-task': () => {
+    const f = timerTask();
+    if (f && !f.item.done) { toggleItem(f.item); save(); safeRender(); }
+    renderFocus();
+    toast('Task done ✓');
+  },
+});
+
+if (timer) { startTicking(); updatePill(); }
 
 /* ---------------- Rearranging tiles (press and hold, then drag) ---------------- */
 
@@ -2090,6 +2401,7 @@ document.addEventListener('change', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $sheet.classList.contains('open')) return closeSheet();
+  if (e.key === 'Escape' && focusOpen) return actions['focus-minimize']();
   if (e.key === 'Escape' && ui.arranging) return actions['arrange-done']();
   if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[role="button"][data-action]')) {
     e.preventDefault();
@@ -2102,7 +2414,7 @@ document.addEventListener('keydown', (e) => {
     render();
     document.querySelector(`input[data-pp="${pi}"][data-item="${ii + 1}"][data-field="text"]`)?.focus();
   }
-  if (ui.view === 'run' && !$sheet.classList.contains('open') && e.target.tagName !== 'TEXTAREA' && (e.key === 'Enter' || e.key === ' ')) {
+  if (ui.view === 'run' && !focusOpen && !$sheet.classList.contains('open') && e.target.tagName !== 'TEXTAREA' && (e.key === 'Enter' || e.key === ' ')) {
     const btn = document.querySelector('[data-action="rd-done"], [data-action="pp-next"]');
     if (btn) { e.preventDefault(); btn.click(); }
   }
