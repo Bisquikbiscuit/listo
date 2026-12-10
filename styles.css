@@ -332,6 +332,74 @@ textarea.invalid { border-color: var(--must); }
   font-size: 22px; font-weight: 700;
 }
 
+/* ---------- Calendar ---------- */
+.today-strip {
+  display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 12px; padding: 10px 14px;
+  border: 0; border-radius: 16px; background: var(--card); color: var(--ink); text-align: left; box-shadow: var(--shadow);
+}
+.today-icon {
+  width: 36px; height: 36px; flex: none; border-radius: 11px; display: grid; place-items: center; font-size: 18px;
+  background: linear-gradient(135deg, #F97316, #EC4899);
+}
+.today-text { flex: 1; display: flex; flex-direction: column; font-size: 14px; }
+.today-text span { color: var(--muted); }
+.today-text em { color: var(--must-ink); font-style: normal; font-weight: 600; }
+.today-strip .chev-r, .agenda-list .chev-r { color: var(--muted); font-size: 20px; }
+
+.cal-card { padding: 12px; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.cal-head h3 { font-size: 18px; }
+.cal-head .round-btn { font-size: 20px; letter-spacing: 0; background: var(--bg); box-shadow: none; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.cal-wd { text-align: center; font-size: 12px; font-weight: 700; color: var(--muted); padding: 4px 0 6px; }
+.cal-day {
+  border: 0; background: transparent; border-radius: 12px; min-height: 48px; padding: 6px 0 4px;
+  display: flex; flex-direction: column; align-items: center; gap: 4px; font-weight: 600; font-size: 15px;
+}
+.cal-day.past { color: var(--muted); }
+.cal-day.today .cal-num { color: var(--accent); font-weight: 800; }
+.cal-day.sel { background: var(--accent); color: #fff; }
+.cal-day.sel .cal-num { color: #fff; }
+.cal-dots { display: flex; gap: 3px; height: 6px; }
+.cal-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--c); }
+.cal-day.sel .cal-dots i { box-shadow: 0 0 0 1.5px #fff; }
+
+.agenda-head { display: flex; align-items: center; justify-content: space-between; margin: 20px 4px 4px; }
+.agenda-head h3 { font-size: 20px; }
+.add-round { color: #fff; background: var(--accent); font-size: 20px; letter-spacing: 0; }
+.agenda-label { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; margin: 14px 4px 6px; }
+.agenda-label.overdue { color: var(--must-ink); }
+.agenda-list {
+  display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin-bottom: 8px; cursor: pointer;
+  background: var(--card); border-radius: 16px; box-shadow: var(--shadow); border-left: 5px solid var(--c);
+}
+.agenda-icon { width: 38px; height: 38px; flex: none; border-radius: 11px; display: grid; place-items: center; font-size: 19px; background: var(--c); }
+.agenda-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.agenda-main span { font-size: 13px; color: var(--muted); }
+.agenda-status { font-size: 13px; font-weight: 700; color: var(--c); white-space: nowrap; }
+.todo-sub { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.todo.done .todo-sub { text-decoration: none; }
+.due-chip { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--bg); color: var(--muted); }
+.due-chip.today { background: var(--accent-soft); color: var(--accent); }
+.due-chip.overdue { background: rgba(239, 68, 68, .14); color: var(--must-ink); }
+.mini.has-date { background: var(--accent-soft); }
+.hero-sched {
+  margin-top: 12px; border: 0; background: rgba(255, 255, 255, .2); color: #fff; font-size: 13px; font-weight: 600;
+  padding: 5px 12px; border-radius: 999px;
+}
+.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+input[type="date"].input, input[type="time"].input { -webkit-appearance: none; appearance: none; min-height: 46px; text-align: left; }
+.daypick { display: flex; justify-content: space-between; gap: 6px; margin-top: 10px; }
+.daypick button {
+  flex: 1; max-width: 44px; aspect-ratio: 1; border: 0; border-radius: 50%; background: var(--bg); font-weight: 700; color: var(--muted);
+}
+.daypick button.sel { background: var(--accent); color: #fff; }
+.btn.danger-text { color: var(--must); }
+select.input { -webkit-appearance: none; appearance: none; }
+@media (min-width: 900px) {
+  .cal-day { min-height: 64px; }
+}
+
 /* ---------- Sheets ---------- */
 .sheet {
   position: fixed; inset: 0; z-index: 50; background: rgba(0, 0, 0, .4);

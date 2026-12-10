@@ -126,6 +126,7 @@ const TEMPLATES = [
 const ui = {
   view: 'home', area: 'all', listId: null, editMode: false, newPriority: 'routine', addSection: 0,
   guideTab: 'book', editId: null, draft: null, run: null, arranging: false,
+  calSelected: null, calMonth: null, sched: null, backView: 'home',
 };
 let state = load();
 let snapshot = new Map(); // "c:<id>" / "a:<id>" -> JSON of that list/area at last save
@@ -504,14 +505,15 @@ const $sheet = document.getElementById('sheet');
 const SVG = {
   lists: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"/></svg>',
   log: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  calendar: '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="16.5" rx="3"/><path d="M3 9.5h18"/><path d="M8 2.5v4"/><path d="M16 2.5v4"/><circle cx="8" cy="14" r=".6"/><circle cx="12" cy="14" r=".6"/><circle cx="16" cy="14" r=".6"/></svg>',
   guide: '<svg viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h12v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/><path d="M9 8h5"/></svg>',
 };
 
 function renderNav() {
-  const active = ['home', 'list', 'edit', 'run'].includes(ui.view) ? 'home' : ui.view;
+  const active = ['list', 'edit', 'run'].includes(ui.view) ? ui.backView : ui.view;
   $nav.innerHTML = `
     <div class="nav-brand"><span class="logo">✓</span><span>Listo</span></div>
-    ${[['home', 'Lists', SVG.lists], ['log', 'Log', SVG.log], ['guide', 'Guide', SVG.guide]].map(([v, l, icon]) => `
+    ${[['home', 'Lists', SVG.lists], ['calendar', 'Calendar', SVG.calendar], ['log', 'Log', SVG.log], ['guide', 'Guide', SVG.guide]].map(([v, l, icon]) => `
       <button class="nav-btn ${active === v ? 'active' : ''}" data-action="nav" data-view="${v}">${icon}<span>${l}</span></button>`).join('')}`;
 }
 
@@ -535,6 +537,7 @@ function renderHome() {
         <input id="newListName" type="text" placeholder="New list…" autocomplete="off" enterkeyhint="go" />
         <button type="submit" class="new-list-go">Create</button>
       </form>
+      ${todayStripHtml()}
 
       <div class="chips">
         <button class="chip ${ui.area === 'all' ? 'active' : ''}" style="--c:#475569" data-action="area" data-id="all">All</button>
@@ -594,7 +597,7 @@ function renderList() {
     <div class="screen list-screen" style="--c:${esc(c.color)}">
       <div class="hero">
         <div class="hero-bar">
-          <button class="hero-btn" data-action="nav" data-view="home">‹ Lists</button>
+          <button class="hero-btn" data-action="nav" data-view="${ui.backView}">‹ ${ui.backView === 'calendar' ? 'Calendar' : 'Lists'}</button>
           <div class="hero-actions">
             ${c.type === 'readdo' && items.length ? `<button class="hero-btn" data-action="run" data-id="${c.id}">▶ Step</button>` : ''}
             <button class="hero-btn" data-action="toggle-edit">${ui.editMode ? 'Done' : 'Edit'}</button>
@@ -602,6 +605,7 @@ function renderList() {
           </div>
         </div>
         <div class="hero-title"><span class="hero-icon">${esc(c.icon)}</span><h1>${esc(c.name)}</h1></div>
+        ${c.schedule ? `<button class="hero-sched" data-action="schedule-list" data-id="${c.id}">📅 ${esc(describeSchedule(c.schedule))}</button>` : ''}
         <div class="hero-progress">
           <div class="bar"><div style="width:${items.length ? (done / items.length) * 100 : 0}%"></div></div>
           <span>${done}/${items.length}</span>
@@ -648,7 +652,7 @@ function rowHtml(i) {
   return `
     <li class="todo p-${i.priority} ${i.done ? 'done' : ''}" data-action="toggle-item" data-id="${i.id}">
       <span class="check"></span>
-      <span class="todo-text">${esc(i.text)}</span>
+      <span class="todo-text">${esc(i.text)}${i.due ? `<small class="todo-sub">${dueChipHtml(i)}</small>` : ''}</span>
       ${i.priority !== 'routine' ? `<span class="tag p-${i.priority}">${PRIORITIES[i.priority]}</span>` : ''}
     </li>`;
 }
@@ -658,6 +662,7 @@ function editRowHtml(i) {
     <li class="todo editing p-${i.priority}">
       <button class="flag-btn p-${i.priority}" data-action="li-prio" data-id="${i.id}" title="Priority: ${PRIORITIES[i.priority]}">⚑</button>
       <input type="text" class="todo-input" data-edit-item="${i.id}" value="${esc(i.text)}" />
+      <button class="mini ${i.due ? 'has-date' : ''}" data-action="schedule-item" data-id="${i.id}" aria-label="Due date">📅</button>
       <button class="mini" data-action="li-up" data-id="${i.id}" aria-label="Move up">↑</button>
       <button class="mini" data-action="li-down" data-id="${i.id}" aria-label="Move down">↓</button>
       <button class="mini danger" data-action="li-del" data-id="${i.id}" aria-label="Delete">✕</button>
@@ -1006,6 +1011,7 @@ const HOW_TO_STEPS = [
   ['Keep it short', '5–9 items. Only what matters and is easy to forget.'],
   ['Check items off', 'Tap an item to check it. Step-by-step lists get a ▶ Step button.'],
   ['Log & reset', 'When everything’s done, log it and note anything to improve.'],
+  ['Plan it', 'In a list, tap Edit then 📅 to give an item a due date, or use ⚙︎ → Put on calendar for the whole list. Both can repeat.'],
   ['Revise', 'Use your notes to tweak the list. Good checklists evolve.'],
   ['Organize', 'Use area chips and colors to separate lists. Press and hold a list to drag it into place or remove it.'],
 ];
@@ -1161,6 +1167,7 @@ function openListSettings() {
       <button class="${c.type === 'readdo' ? 'sel' : ''}" data-action="set-list-type" data-v="readdo"><strong>Step by step</strong><small>One item at a time</small></button>
     </div>
     <div class="rows" style="margin-top:16px">
+      <button class="row-btn" data-action="schedule-list" data-id="${c.id}"><span>📅</span>${c.schedule ? `Scheduled: ${esc(describeSchedule(c.schedule))}` : 'Put on calendar'}<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="advanced-edit"><span>🧩</span>Sections & health check<span class="chev-r">›</span></button>
       <button class="row-btn" data-action="duplicate"><span>⧉</span>Duplicate list<span class="chev-r">›</span></button>
       <button class="row-btn danger" data-action="delete-list"><span>🗑</span>Delete list</button>
@@ -1215,7 +1222,10 @@ function openLogReset() {
       checklistId: c.id, name: c.name, version: c.version, startedAt: now, finishedAt: now, aborted: false,
       total: items.length, done: items.length, skipped: [], feedback: document.getElementById('logNote').value.trim(),
     });
-    items.forEach((i) => { i.done = false; });
+    items.forEach((i) => {
+      if (i.done && i.due && !isRepeating(i.due)) delete i.due;
+      i.done = false;
+    });
     save();
     closeSheet();
     toast('Logged ✓ Ready for next time');
@@ -1254,6 +1264,7 @@ function move(arr, i, dir) {
 }
 
 function openList(id) {
+  if (ui.view === 'home' || ui.view === 'calendar') ui.backView = ui.view;
   ui.listId = id;
   ui.view = 'list';
   ui.editMode = false;
@@ -1301,8 +1312,7 @@ const actions = {
   'toggle-item': (el) => {
     const f = findItem(currentList(), el.dataset.id);
     if (!f) return;
-    f.item.done = !f.item.done;
-    if (f.item.done && navigator.vibrate) navigator.vibrate(8);
+    toggleItem(f.item);
     save(); render();
   },
   'toggle-edit': () => { ui.editMode = !ui.editMode; render(); },
@@ -1508,6 +1518,388 @@ const forms = {
     state.areas.push({ id: uid(), name, color: COLORS[(state.areas.length * 3) % COLORS.length] });
     save(); render(); openAreaManager();
   },
+};
+
+/* ---------------- Calendar ---------------- */
+
+// A schedule (list.schedule or item.due) looks like:
+//   { date: 'YYYY-MM-DD', time?: 'HH:MM', repeat: 'none'|'daily'|'weekdays'|'weekly'|'monthly', days?: [0-6] }
+// For a repeating task, `date` is its next open occurrence; checking it off moves it forward.
+
+const REPEATS = [['none', 'Never'], ['daily', 'Daily'], ['weekdays', 'Weekdays'], ['weekly', 'Weekly'], ['monthly', 'Monthly']];
+const pad2 = (n) => String(n).padStart(2, '0');
+const dateKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const parseKey = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+const todayKey = () => dateKey(new Date());
+const addDays = (k, n) => { const d = parseKey(k); d.setDate(d.getDate() + n); return dateKey(d); };
+const isRepeating = (s) => !!(s && s.repeat && s.repeat !== 'none');
+const weekdayName = (i, style = 'short') => new Date(2024, 0, 7 + i).toLocaleDateString(undefined, { weekday: style }); // Jan 7 2024 was a Sunday
+
+function occursOn(s, k) {
+  if (!s || !s.date || k < s.date) return false;
+  const d = parseKey(k);
+  const dow = d.getDay();
+  switch (s.repeat) {
+    case 'daily': return true;
+    case 'weekdays': return dow >= 1 && dow <= 5;
+    case 'weekly': return weeklyDays(s).includes(dow);
+    case 'monthly': {
+      const want = parseKey(s.date).getDate();
+      const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+      return d.getDate() === Math.min(want, last);
+    }
+    default: return k === s.date;
+  }
+}
+const weeklyDays = (s) => (s.days && s.days.length ? s.days : [parseKey(s.date).getDay()]);
+
+// First date on or after k (and not before the schedule starts) when the schedule occurs.
+function firstOccurrenceFrom(s, k) {
+  let cur = k < s.date ? s.date : k;
+  for (let i = 0; i < 400; i++) {
+    if (occursOn(s, cur)) return cur;
+    cur = addDays(cur, 1);
+  }
+  return s.date;
+}
+const nextOccurrenceAfter = (s, k) => firstOccurrenceFrom(s, addDays(k, 1));
+
+function fmtTime(t) {
+  if (!t) return '';
+  const [h, m] = t.split(':').map(Number);
+  return new Date(2024, 0, 1, h, m).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+function fmtDay(k) {
+  const t = todayKey();
+  if (k === t) return 'Today';
+  if (k === addDays(t, 1)) return 'Tomorrow';
+  if (k === addDays(t, -1)) return 'Yesterday';
+  const d = parseKey(k);
+  if (k > t && k <= addDays(t, 6)) return d.toLocaleDateString(undefined, { weekday: 'long' });
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) });
+}
+
+function describeSchedule(s) {
+  if (!s) return '';
+  let txt;
+  switch (s.repeat) {
+    case 'daily': txt = 'Every day'; break;
+    case 'weekdays': txt = 'Weekdays'; break;
+    case 'weekly': txt = `Every ${weeklyDays(s).slice().sort().map((i) => weekdayName(i)).join(', ')}`; break;
+    case 'monthly': txt = `Monthly on the ${ordinal(parseKey(s.date).getDate())}`; break;
+    default: txt = fmtDay(s.date);
+  }
+  return s.time ? `${txt} · ${fmtTime(s.time)}` : txt;
+}
+function ordinal(n) {
+  const sfx = ['th', 'st', 'nd', 'rd'];
+  const v = n % 100;
+  return n + (sfx[(v - 20) % 10] || sfx[v] || sfx[0]);
+}
+
+function dueChipHtml(item) {
+  if (!item.due || !item.due.date) return '';
+  const t = todayKey();
+  const overdue = !item.done && item.due.date < t;
+  const cls = overdue ? 'overdue' : item.due.date === t ? 'today' : '';
+  const label = `${overdue ? 'Overdue · ' : ''}${fmtDay(item.due.date)}${item.due.time ? ` ${fmtTime(item.due.time)}` : ''}`;
+  return `<span class="due-chip ${cls}">${isRepeating(item.due) ? '↻ ' : ''}${esc(label)}</span>`;
+}
+
+function findItemAnywhere(id) {
+  for (const c of state.checklists) {
+    const f = findItem(c, id);
+    if (f) return { c, ...f };
+  }
+  return null;
+}
+
+// Check or uncheck an item. A repeating task doesn't stay checked: it moves to its next date.
+function toggleItem(item) {
+  if (!item.done && isRepeating(item.due)) {
+    const t = todayKey();
+    item.due.date = nextOccurrenceAfter(item.due, item.due.date > t ? item.due.date : t);
+    if (navigator.vibrate) navigator.vibrate(8);
+    toast(`Done ✓ Next: ${fmtDay(item.due.date)}`);
+    return;
+  }
+  item.done = !item.done;
+  if (item.done && navigator.vibrate) navigator.vibrate(8);
+}
+
+const loggedOn = (c, k) => state.runs.some((r) => r.checklistId === c.id && !r.aborted && dateKey(new Date(r.finishedAt)) === k);
+const byTime = (a, b) => (a || '').localeCompare(b || '');
+
+function entriesOn(k) {
+  const lists = sortedLists().filter((c) => occursOn(c.schedule, k)).sort((a, b) => byTime(a.schedule.time, b.schedule.time));
+  const tasks = [];
+  state.checklists.forEach((c) => c.pausePoints.forEach((p) => p.items.forEach((item) => {
+    if (!item.text.trim() || !item.due || !item.due.date) return;
+    if (occursOn(item.due, k)) tasks.push({ c, item });
+  })));
+  tasks.sort((a, b) => byTime(a.item.due.time, b.item.due.time));
+  return { lists, tasks };
+}
+
+function overdueTasks() {
+  const t = todayKey();
+  const out = [];
+  state.checklists.forEach((c) => c.pausePoints.forEach((p) => p.items.forEach((item) => {
+    if (item.text.trim() && item.due && item.due.date < t && !item.done) out.push({ c, item });
+  })));
+  return out.sort((a, b) => a.item.due.date.localeCompare(b.item.due.date));
+}
+
+function todayStripHtml() {
+  const t = todayKey();
+  const { lists, tasks } = entriesOn(t);
+  const overdueList = overdueTasks();
+  const overdueIds = new Set(overdueList.map((x) => x.item.id));
+  const listsLeft = lists.filter((c) => !loggedOn(c, t)).length;
+  const tasksLeft = tasks.filter((x) => !x.item.done && !overdueIds.has(x.item.id)).length;
+  const overdue = overdueList.length;
+  if (!listsLeft && !tasksLeft && !overdue) return '';
+  const parts = [];
+  if (listsLeft) parts.push(`${listsLeft} list${listsLeft > 1 ? 's' : ''}`);
+  if (tasksLeft) parts.push(`${tasksLeft} task${tasksLeft > 1 ? 's' : ''}`);
+  return `
+    <button class="today-strip" data-action="cal-today">
+      <span class="today-icon">📅</span>
+      <span class="today-text"><strong>Today</strong><span>${parts.join(' · ') || 'Nothing else planned'}${overdue ? ` <em>· ${overdue} overdue</em>` : ''}</span></span>
+      <span class="chev-r">›</span>
+    </button>`;
+}
+
+function renderCalendar() {
+  const t = todayKey();
+  if (!ui.calSelected) ui.calSelected = t;
+  if (!ui.calMonth) ui.calMonth = ui.calSelected.slice(0, 7);
+  const [y, m] = ui.calMonth.split('-').map(Number);
+  const first = new Date(y, m - 1, 1);
+  const days = new Date(y, m, 0).getDate();
+  const lead = first.getDay();
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push('<span class="cal-blank"></span>');
+  for (let d = 1; d <= days; d++) {
+    const k = `${y}-${pad2(m)}-${pad2(d)}`;
+    const { lists, tasks } = entriesOn(k);
+    const colors = [...new Set([...lists.map((c) => c.color), ...tasks.filter((x) => !x.item.done).map((x) => x.c.color)])].slice(0, 3);
+    cells.push(`
+      <button class="cal-day ${k === t ? 'today' : ''} ${k === ui.calSelected ? 'sel' : ''} ${k < t ? 'past' : ''}" data-action="cal-select" data-key="${k}">
+        <span class="cal-num">${d}</span>
+        <span class="cal-dots">${colors.map((col) => `<i style="--c:${esc(col)}"></i>`).join('')}</span>
+      </button>`);
+  }
+  const sel = ui.calSelected;
+  const overdue = sel === t ? overdueTasks() : [];
+  const overdueIds = new Set(overdue.map((x) => x.item.id));
+  const { lists } = entriesOn(sel);
+  const tasks = entriesOn(sel).tasks.filter((x) => !overdueIds.has(x.item.id));
+  const title = sel === t ? 'Today' : parseKey(sel).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+
+  $main.innerHTML = `
+    <div class="screen">
+      <header class="screen-head">
+        <div><div class="eyebrow">Plan</div><h1>Calendar</h1></div>
+        ${sel !== t || ui.calMonth !== t.slice(0, 7) ? '<button class="done-pill" data-action="cal-today">Today</button>' : ''}
+      </header>
+      <div class="card cal-card">
+        <div class="cal-head">
+          <button class="round-btn" data-action="cal-month" data-dir="-1" aria-label="Previous month">‹</button>
+          <h3>${esc(first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' }))}</h3>
+          <button class="round-btn" data-action="cal-month" data-dir="1" aria-label="Next month">›</button>
+        </div>
+        <div class="cal-grid">
+          ${[0, 1, 2, 3, 4, 5, 6].map((i) => `<span class="cal-wd">${weekdayName(i, 'narrow')}</span>`).join('')}
+          ${cells.join('')}
+        </div>
+      </div>
+
+      <div class="agenda-head">
+        <h3>${esc(title)}</h3>
+        <button class="round-btn add-round" data-action="cal-add" aria-label="Add to this day">＋</button>
+      </div>
+      ${overdue.length ? `<div class="agenda-label overdue">Overdue</div><ul class="todos">${overdue.map(agendaTaskHtml).join('')}</ul>` : ''}
+      ${lists.length ? `<div class="agenda-label">Lists</div>${lists.map((c) => agendaListHtml(c, sel)).join('')}` : ''}
+      ${tasks.length ? `<div class="agenda-label">Tasks</div><ul class="todos">${tasks.map(agendaTaskHtml).join('')}</ul>` : ''}
+      ${!lists.length && !tasks.length && !overdue.length ? `
+        <div class="empty small"><p>Nothing planned</p>
+          <button class="btn" data-action="cal-add" style="margin-top:12px">＋ Add something</button></div>` : ''}
+    </div>`;
+}
+
+function agendaListHtml(c, k) {
+  const items = itemsOf(c);
+  const done = items.filter((i) => i.done).length;
+  const status = loggedOn(c, k) ? 'Done ✓' : items.length ? `${done}/${items.length}` : '';
+  return `
+    <div class="agenda-list" role="button" tabindex="0" style="--c:${esc(c.color)}" data-action="open" data-id="${c.id}">
+      <span class="agenda-icon">${esc(c.icon)}</span>
+      <span class="agenda-main"><strong>${esc(c.name)}</strong><span>${esc(describeSchedule(c.schedule))}</span></span>
+      <span class="agenda-status">${status}</span>
+      <button class="mini" data-action="schedule-list" data-id="${c.id}" aria-label="Edit schedule">📅</button>
+    </div>`;
+}
+
+function agendaTaskHtml({ c, item }) {
+  const meta = [`${c.icon} ${c.name}`];
+  if (item.due.time) meta.push(fmtTime(item.due.time));
+  if (isRepeating(item.due)) meta.push(`↻ ${describeSchedule({ ...item.due, time: '' })}`);
+  return `
+    <li class="todo p-${item.priority} ${item.done ? 'done' : ''}" style="--c:${esc(c.color)}" data-action="cal-toggle" data-id="${item.id}">
+      <span class="check"></span>
+      <span class="todo-text">${esc(item.text)}<small class="todo-sub">${esc(meta.join(' · '))}</small></span>
+      ${item.priority !== 'routine' ? `<span class="tag p-${item.priority}">${PRIORITIES[item.priority]}</span>` : ''}
+      <button class="mini" data-action="schedule-item" data-id="${item.id}" aria-label="Edit date">📅</button>
+    </li>`;
+}
+
+function openCalAdd() {
+  const label = ui.calSelected === todayKey() ? 'today' : fmtDay(ui.calSelected);
+  const lists = sortedLists();
+  openSheet(`
+    ${sheetHead(`Add to ${label}`)}
+    <form data-form="cal-new-task">
+      <label class="label" style="margin-top:0">New task</label>
+      <input class="input" id="calTaskText" placeholder="e.g. Call the dentist" autocomplete="off" />
+      <label class="label">In list</label>
+      <select class="input" id="calTaskList">
+        ${lists.map((c) => `<option value="${c.id}">${esc(c.icon)} ${esc(c.name)}</option>`).join('')}
+        <option value="__new">＋ New “Tasks” list</option>
+      </select>
+      <div class="row2">
+        <div><label class="label">Time</label><input class="input" id="calTaskTime" type="time" /></div>
+        <div><label class="label">Repeat</label>
+          <select class="input" id="calTaskRepeat">${REPEATS.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></div>
+      </div>
+      <button class="btn primary block" type="submit">Add task</button>
+    </form>
+    ${lists.length ? `
+      <label class="label">Or schedule a whole list</label>
+      <div class="rows">
+        ${lists.map((c) => `<button class="row-btn" data-action="schedule-list" data-id="${c.id}" data-preset="${ui.calSelected}"><span>${esc(c.icon)}</span>${esc(c.name)}<span class="chev-r">›</span></button>`).join('')}
+      </div>` : ''}`);
+  document.getElementById('calTaskText').focus();
+}
+
+function openScheduleSheet(kind, id, preset) {
+  const target = kind === 'list' ? listById(id) : findItemAnywhere(id)?.item;
+  if (!target) return;
+  const cur = (kind === 'list' ? target.schedule : target.due) || {};
+  ui.sched = {
+    kind, id, existed: !!cur.date,
+    date: preset || cur.date || (ui.view === 'calendar' && ui.calSelected) || todayKey(),
+    time: cur.time || '', repeat: cur.repeat || 'none', days: cur.days ? [...cur.days] : [],
+  };
+  renderScheduleSheet();
+}
+
+function renderScheduleSheet() {
+  const d = ui.sched;
+  const name = d.kind === 'list' ? listById(d.id)?.name : findItemAnywhere(d.id)?.item.text;
+  const days = d.repeat === 'weekly' ? (d.days.length ? d.days : [parseKey(d.date).getDay()]) : [];
+  openSheet(`
+    <div class="sheet-head"><h3>${d.kind === 'list' ? 'Schedule list' : 'Due date'}</h3></div>
+    <p class="muted" style="margin:0 0 4px">${esc(name || '')}</p>
+    <div class="row2">
+      <div><label class="label">${d.repeat === 'none' ? 'Date' : 'Starting'}</label><input class="input" id="schedDate" type="date" value="${d.date}" /></div>
+      <div><label class="label">Time</label><input class="input" id="schedTime" type="time" value="${d.time}" /></div>
+    </div>
+    <label class="label">Repeat</label>
+    <div class="seg wrap">${REPEATS.map(([k, l]) => `<button class="${d.repeat === k ? 'sel' : ''}" data-action="sched-repeat" data-v="${k}">${l}</button>`).join('')}</div>
+    ${d.repeat === 'weekly' ? `
+      <div class="daypick">${[0, 1, 2, 3, 4, 5, 6].map((i) => `<button class="${days.includes(i) ? 'sel' : ''}" data-action="sched-day" data-v="${i}" aria-label="${weekdayName(i, 'long')}">${weekdayName(i, 'narrow')}</button>`).join('')}</div>` : ''}
+    <div class="sheet-actions">
+      ${d.existed ? '<button class="btn danger-text" data-action="sched-clear">Remove date</button>' : '<button class="btn" data-action="close-sheet">Cancel</button>'}
+      <button class="btn primary" data-action="sched-save">Save</button>
+    </div>`);
+}
+
+function readSchedInputs() {
+  const date = document.getElementById('schedDate');
+  const time = document.getElementById('schedTime');
+  if (date && date.value) ui.sched.date = date.value;
+  if (time) ui.sched.time = time.value;
+}
+
+Object.assign(actions, {
+  'cal-select': (el) => { ui.calSelected = el.dataset.key; render(); },
+  'cal-month': (el) => {
+    const [y, m] = ui.calMonth.split('-').map(Number);
+    const d = new Date(y, m - 1 + Number(el.dataset.dir), 1);
+    ui.calMonth = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+    ui.calSelected = ui.calMonth === todayKey().slice(0, 7) ? todayKey() : `${ui.calMonth}-01`;
+    render();
+  },
+  'cal-today': () => { ui.view = 'calendar'; ui.arranging = false; ui.calSelected = todayKey(); ui.calMonth = ui.calSelected.slice(0, 7); render(); },
+  'cal-add': () => openCalAdd(),
+  'cal-toggle': (el) => {
+    const f = findItemAnywhere(el.dataset.id);
+    if (!f) return;
+    toggleItem(f.item);
+    save(); render();
+  },
+  'schedule-item': (el) => openScheduleSheet('item', el.dataset.id),
+  'schedule-list': (el) => openScheduleSheet('list', el.dataset.id || ui.listId, el.dataset.preset),
+  'sched-repeat': (el) => { readSchedInputs(); ui.sched.repeat = el.dataset.v; renderScheduleSheet(); },
+  'sched-day': (el) => {
+    readSchedInputs();
+    const d = ui.sched;
+    const i = Number(el.dataset.v);
+    if (!d.days.length) d.days = [parseKey(d.date).getDay()];
+    d.days = d.days.includes(i) ? d.days.filter((x) => x !== i) : [...d.days, i];
+    if (!d.days.length) d.days = [i];
+    renderScheduleSheet();
+  },
+  'sched-save': () => {
+    readSchedInputs();
+    const d = ui.sched;
+    if (!d.date) return toast('Pick a date');
+    const s = { date: d.date, repeat: d.repeat };
+    if (d.time) s.time = d.time;
+    if (d.repeat === 'weekly') s.days = d.days.length ? d.days.slice().sort() : [parseKey(d.date).getDay()];
+    if (isRepeating(s)) s.date = firstOccurrenceFrom(s, s.date);
+    if (d.kind === 'list') {
+      const c = listById(d.id);
+      if (c) c.schedule = s;
+    } else {
+      const f = findItemAnywhere(d.id);
+      if (f) { f.item.due = s; f.item.done = false; }
+    }
+    save();
+    closeSheet();
+    toast(`📅 ${describeSchedule(s)}`);
+  },
+  'sched-clear': () => {
+    const d = ui.sched;
+    if (d.kind === 'list') { const c = listById(d.id); if (c) delete c.schedule; }
+    else { const f = findItemAnywhere(d.id); if (f) delete f.item.due; }
+    save();
+    closeSheet();
+    toast('Date removed');
+  },
+});
+
+forms['cal-new-task'] = () => {
+  const text = document.getElementById('calTaskText').value.trim();
+  if (!text) return document.getElementById('calTaskText').focus();
+  let c = listById(document.getElementById('calTaskList').value);
+  if (!c) {
+    c = state.checklists.find((x) => x.name === 'Tasks') || newList({ name: 'Tasks', icon: '✅', areaId: state.areas[0]?.id });
+    if (!state.checklists.includes(c)) state.checklists.push(c);
+  }
+  if (!c.pausePoints.length) c.pausePoints.push(pp('Items', '', []));
+  const item = it(text);
+  const repeat = document.getElementById('calTaskRepeat').value;
+  item.due = { date: ui.calSelected || todayKey(), repeat };
+  const time = document.getElementById('calTaskTime').value;
+  if (time) item.due.time = time;
+  if (repeat === 'weekly') item.due.days = [parseKey(item.due.date).getDay()];
+  c.pausePoints[0].items.push(item);
+  save();
+  closeSheet();
+  toast(`Added to ${c.name}`);
 };
 
 /* ---------------- Rearranging tiles (press and hold, then drag) ---------------- */
@@ -1746,7 +2138,7 @@ function render() {
   pendingRender = false;
   document.body.dataset.view = ui.view;
   renderNav();
-  ({ home: renderHome, list: renderList, edit: renderEditor, run: renderRun, log: renderLog, guide: renderGuide })[ui.view]();
+  ({ home: renderHome, list: renderList, edit: renderEditor, run: renderRun, log: renderLog, guide: renderGuide, calendar: renderCalendar })[ui.view]();
   const key = `${ui.view}:${ui.listId}:${ui.run?.ppIndex ?? ''}:${ui.run?.stage ?? ''}`;
   if (key !== lastRendered) window.scrollTo(0, 0);
   lastRendered = key;
