@@ -166,31 +166,26 @@ textarea.invalid { border-color: var(--must); }
 .btn:disabled { opacity: .6; }
 
 /* ---------- Home ---------- */
-.new-list {
-  display: flex; align-items: center; gap: 10px; background: var(--card); border-radius: 16px;
-  padding: 8px 8px 8px 12px; box-shadow: var(--shadow);
+.home-head { display: flex; justify-content: space-between; align-items: flex-end; margin: 10px 0 18px; }
+.home-date { display: flex; flex-direction: column; }
+.home-date h1 { font-size: 34px; font-weight: 800; letter-spacing: -.02em; }
+.home-md { font-size: 14px; font-weight: 600; color: var(--muted); margin-bottom: 2px; }
+.filters {
+  display: flex; gap: 18px; overflow-x: auto; margin: 0 -16px 14px; padding: 2px 16px; scrollbar-width: none;
 }
-.new-list-plus {
-  width: 32px; height: 32px; border-radius: 50%; flex: none; display: grid; place-items: center;
-  color: #fff; font-weight: 700; background: linear-gradient(135deg, #3B82F6, #8B5CF6);
+.filters::-webkit-scrollbar { display: none; }
+.filters button {
+  flex: none; border: 0; background: none; padding: 4px 0; font-size: 15px; font-weight: 600; color: var(--muted);
+  border-bottom: 2px solid transparent;
 }
-.new-list input { flex: 1; min-width: 0; border: 0; background: none; font-size: 17px; outline: none; padding: 8px 0; }
-.new-list-go {
-  border: 0; border-radius: 11px; padding: 9px 14px; font-weight: 700; font-size: 15px; color: #fff;
-  background: linear-gradient(135deg, #3B82F6, #8B5CF6);
+.filters button.active { color: var(--ink); border-bottom-color: var(--c, var(--ink)); }
+.tile-add {
+  align-items: center; justify-content: center; font-size: 30px; font-weight: 300; color: var(--muted);
+  background: transparent; box-shadow: inset 0 0 0 1.5px var(--line);
 }
-
-.chips {
-  display: flex; gap: 8px; overflow-x: auto; margin: 16px -16px; padding: 0 16px; scrollbar-width: none;
-}
-.chips::-webkit-scrollbar { display: none; }
-.chip {
-  flex: none; border: 0; padding: 8px 16px; border-radius: 999px; background: var(--card); color: var(--ink);
-  font-weight: 600; font-size: 14px; box-shadow: inset 0 0 0 1.5px var(--c);
-}
-.chip.active { background: var(--c); color: #fff; }
-.chip.ghost { box-shadow: inset 0 0 0 1.5px var(--line); color: var(--muted); padding: 8px 14px; }
-
+.tile-add:hover { color: var(--ink); background: var(--card); }
+.new-list-form { display: flex; gap: 8px; }
+.new-list-form .input { flex: 1; min-width: 0; }
 .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .tile {
   --dark: color-mix(in srgb, var(--c) 72%, #000);
@@ -238,7 +233,8 @@ textarea.invalid { border-color: var(--must); }
   animation: none !important; transition: none; z-index: 10; pointer-events: none;
   box-shadow: 0 20px 34px -12px rgba(0, 0, 0, .45);
 }
-.home-screen.arranging .new-list, .home-screen.arranging .chips { opacity: .35; pointer-events: none; }
+.home-screen.arranging .filters, .home-screen.arranging .today-strip { opacity: .35; pointer-events: none; }
+.arranging .tile-add { display: none; }
 .done-pill { border: 0; background: var(--accent); color: #fff; font-weight: 700; font-size: 15px; padding: 9px 18px; border-radius: 999px; }
 @media (prefers-reduced-motion: reduce) { .arranging .tile { animation: none; } }
 
@@ -334,7 +330,7 @@ textarea.invalid { border-color: var(--must); }
 
 /* ---------- Calendar ---------- */
 .today-strip {
-  display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 12px; padding: 10px 14px;
+  display: flex; align-items: center; gap: 12px; width: 100%; margin: 0 0 14px; padding: 10px 14px;
   border: 0; border-radius: 16px; background: var(--card); color: var(--ink); text-align: left; box-shadow: var(--shadow);
 }
 .today-icon {
@@ -676,7 +672,7 @@ details[open] .chev { transform: rotate(180deg); }
   .nav-btn.active { background: var(--accent-soft); color: var(--accent); }
   .nav-btn.active svg { color: var(--accent); }
 
-  .chips { margin: 18px 0; padding: 0; flex-wrap: wrap; overflow: visible; }
+  .filters { margin: 0 0 16px; padding: 2px 0; flex-wrap: wrap; }
   .hero { margin: 0; border-radius: 26px; padding: 18px 22px 24px; }
   .add-bar {
     position: sticky; bottom: 20px; margin-top: 18px; border-radius: 18px; border: 0;

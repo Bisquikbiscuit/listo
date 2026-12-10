@@ -523,36 +523,46 @@ function renderHome() {
   let lists = sortedLists();
   if (ui.area !== 'all') lists = lists.filter((c) => c.areaId === ui.area);
   if (!lists.length) ui.arranging = false;
-  const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const now = new Date();
+  const weekday = now.toLocaleDateString(undefined, { weekday: 'long' });
+  const monthDay = now.toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
 
   $main.innerHTML = `
     <div class="screen home-screen ${ui.arranging ? 'arranging' : ''}">
-      <header class="screen-head">
-        <div><div class="eyebrow">${esc(today)}</div><h1>My Lists</h1></div>
+      <header class="home-head">
+        <div class="home-date"><span class="home-md">${esc(monthDay)}</span><h1>${esc(weekday)}</h1></div>
         <div class="head-actions">${headActionsHtml()}</div>
       </header>
-
-      <form class="new-list" data-form="new-list">
-        <span class="new-list-plus">＋</span>
-        <input id="newListName" type="text" placeholder="New list…" autocomplete="off" enterkeyhint="go" />
-        <button type="submit" class="new-list-go">Create</button>
-      </form>
       ${todayStripHtml()}
-
-      <div class="chips">
-        <button class="chip ${ui.area === 'all' ? 'active' : ''}" style="--c:#475569" data-action="area" data-id="all">All</button>
-        ${state.areas.map((a) => `<button class="chip ${ui.area === a.id ? 'active' : ''}" style="--c:${esc(a.color)}" data-action="area" data-id="${a.id}">${esc(a.name)}</button>`).join('')}
-        <button class="chip ghost" data-action="manage-areas" aria-label="Manage areas">＋</button>
-      </div>
-
+      ${state.areas.length > 1 ? `
+        <nav class="filters" aria-label="Filter by area">
+          <button class="${ui.area === 'all' ? 'active' : ''}" data-action="area" data-id="all">All</button>
+          ${state.areas.map((a) => `<button class="${ui.area === a.id ? 'active' : ''}" style="--c:${esc(a.color)}" data-action="area" data-id="${a.id}">${esc(a.name)}</button>`).join('')}
+        </nav>` : ''}
       <div class="tiles">
         ${lists.map(tileHtml).join('')}
-        <button class="tile tile-template" data-action="templates">
-          <span class="tile-icon">✨</span>
-          <div class="tile-name">Templates</div>
-        </button>
+        <button class="tile tile-add" data-action="new-list-sheet" aria-label="New list">＋</button>
       </div>
     </div>`;
+}
+
+function openNewListSheet() {
+  openSheet(`
+    ${sheetHead('New list')}
+    <form data-form="new-list" class="new-list-form">
+      <input class="input" id="newListName" type="text" placeholder="List name" autocomplete="off" enterkeyhint="go" />
+      <button class="btn primary" type="submit">Create</button>
+    </form>
+    <label class="label">Or start from a template</label>
+    <div class="template-grid">
+      ${TEMPLATES.map((t) => `
+        <button class="template-card" style="--c:${t.color}" data-action="use-template" data-key="${t.key}">
+          <span class="tile-icon">${t.icon}</span>
+          <strong>${esc(t.name)}</strong>
+          <span>${esc(t.blurb)}</span>
+        </button>`).join('')}
+    </div>`);
+  document.getElementById('newListName').focus();
 }
 
 function headActionsHtml() {
@@ -1007,7 +1017,7 @@ const PRINCIPLES = [
 ];
 
 const HOW_TO_STEPS = [
-  ['Create a list', 'Type a name at the top of My Lists, or tap ✨ Templates.'],
+  ['Create a list', 'Tap the ＋ tile after your lists, then type a name or pick a template.'],
   ['Add items', 'Tap ⚑ before adding to mark an item Important or Must-do.'],
   ['Keep it short', '5–9 items. Only what matters and is easy to forget.'],
   ['Check items off', 'Tap an item to check it. Step-by-step lists get a ▶ Step button.'],
@@ -1288,6 +1298,7 @@ const actions = {
     go();
   },
   area: (el) => { ui.area = el.dataset.id; render(); },
+  'new-list-sheet': () => openNewListSheet(),
   open: (el) => { if (!ui.arranging) openList(el.dataset.id); },
   'arrange-start': () => { $sheet.classList.remove('open'); $sheet.innerHTML = ''; ui.arranging = true; render(); toast('Drag to move · ✕ to remove'); },
   'arrange-done': () => { ui.arranging = false; render(); },
@@ -1510,6 +1521,8 @@ const forms = {
     const c = newList({ name, areaId });
     state.checklists.push(c);
     save();
+    $sheet.classList.remove('open');
+    $sheet.innerHTML = '';
     openList(c.id);
     document.getElementById('newItem')?.focus();
   },
