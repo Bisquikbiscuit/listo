@@ -125,7 +125,7 @@ const TEMPLATES = [
 
 const ui = {
   view: 'home', area: 'all', listId: null, editMode: false, newPriority: 'routine', addSection: 0,
-  guideTab: 'book', editId: null, draft: null, run: null, arranging: false,
+  guideTab: 'book', editId: null, draft: null, run: null, arranging: false, homeIndex: 0,
   calSelected: null, calMonth: null, sched: null, backView: 'home',
 };
 let state = load();
@@ -539,11 +539,59 @@ function renderHome() {
           <button class="${ui.area === 'all' ? 'active' : ''}" data-action="area" data-id="all">All</button>
           ${state.areas.map((a) => `<button class="${ui.area === a.id ? 'active' : ''}" style="--c:${esc(a.color)}" data-action="area" data-id="${a.id}">${esc(a.name)}</button>`).join('')}
         </nav>` : ''}
-      <div class="tiles">
-        ${lists.map(tileHtml).join('')}
-        <button class="tile tile-add" data-action="new-list-sheet" aria-label="New list">＋</button>
-      </div>
+      ${ui.arranging ? `
+        <div class="tiles">${lists.map(tileHtml).join('')}</div>` : `
+        <div class="carousel" id="carousel">
+          ${lists.map(cardHtml).join('')}
+          <button class="list-card add-card" data-action="new-list-sheet"><span class="add-plus">＋</span><span>New list</span></button>
+        </div>
+        <div class="pager" id="pager">${[...lists, null].map((_, i) => `<i class="${i === ui.homeIndex ? 'on' : ''}"></i>`).join('')}</div>`}
     </div>`;
+  if (!ui.arranging) setupCarousel(lists.length + 1);
+}
+
+// One big card per list: the title opens the list, each row checks an item off in place.
+function cardHtml(c) {
+  const items = itemsOf(c);
+  return `
+    <div class="list-card" style="--c:${esc(c.color)}" data-id="${c.id}">
+      <button class="card-title" data-action="open" data-id="${c.id}">${esc(c.name)}</button>
+      <div class="card-rows">
+        ${items.map((i) => `
+          <button class="card-row ${i.done ? 'done' : ''}" data-action="card-toggle" data-id="${i.id}">
+            <span class="card-row-text">${esc(i.text)}</span>
+            ${i.priority === 'killer' ? '<span class="card-flag">Must-do</span>' : i.priority === 'important' ? '<span class="card-flag">Important</span>' : ''}
+            <span class="card-check">✓</span>
+          </button>`).join('')}
+        ${items.length ? '' : '<p class="card-empty">No items yet</p>'}
+      </div>
+      <button class="card-add" data-action="card-add" data-id="${c.id}">＋ Add item</button>
+    </div>`;
+}
+
+// Center the remembered card (the first one on a fresh open) and keep the dots in step while swiping.
+function setupCarousel(count) {
+  const car = document.getElementById('carousel');
+  if (!car) return;
+  if (ui.homeIndex >= count) ui.homeIndex = 0;
+  const center = (i) => {
+    const el = car.children[i];
+    return el ? el.offsetLeft - (car.clientWidth - el.offsetWidth) / 2 : 0;
+  };
+  car.scrollLeft = center(ui.homeIndex);
+  const dots = document.getElementById('pager').children;
+  car.addEventListener('scroll', () => {
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < car.children.length; i++) {
+      const d = Math.abs(center(i) - car.scrollLeft);
+      if (d < bestDist) { bestDist = d; best = i; }
+    }
+    if (best !== ui.homeIndex) {
+      ui.homeIndex = best;
+      [...dots].forEach((dot, i) => dot.classList.toggle('on', i === best));
+    }
+  }, { passive: true });
 }
 
 function openNewListSheet() {
@@ -1017,7 +1065,7 @@ const PRINCIPLES = [
 ];
 
 const HOW_TO_STEPS = [
-  ['Create a list', 'Tap the ＋ tile after your lists, then type a name or pick a template.'],
+  ['Create a list', 'Swipe to the last card and tap ＋ New list, then type a name or pick a template.'],
   ['Add items', 'Tap ⚑ before adding to mark an item Important or Must-do.'],
   ['Keep it short', '5–9 items. Only what matters and is easy to forget.'],
   ['Check items off', 'Tap an item to check it. Step-by-step lists get a ▶ Step button.'],
@@ -1025,7 +1073,7 @@ const HOW_TO_STEPS = [
   ['Focus', 'Tap the faint stopwatch on a task to start a Pomodoro timer: spin the dial (25 min by default), then take a 5-minute break.'],
   ['Plan it', 'In a list, tap Edit then 📅 to give an item a due date, or use ⚙︎ → Put on calendar for the whole list. Both can repeat.'],
   ['Revise', 'Use your notes to tweak the list. Good checklists evolve.'],
-  ['Organize', 'Use area chips and colors to separate lists. Press and hold a list to drag it into place or remove it.'],
+  ['Organize', 'Swipe between your list cards. Use the area filter and colors to separate lists. Press and hold a card to rearrange or remove lists.'],
 ];
 
 function renderGuide() {
@@ -1297,7 +1345,18 @@ const actions = {
     }
     go();
   },
-  area: (el) => { ui.area = el.dataset.id; render(); },
+  area: (el) => { ui.area = el.dataset.id; ui.homeIndex = 0; render(); },
+  'card-toggle': (el) => {
+    const f = findItemAnywhere(el.dataset.id);
+    if (!f) return;
+    toggleItem(f.item);
+    save();
+    el.classList.toggle('done', !!f.item.done); // update in place so the card doesn't jump
+  },
+  'card-add': (el) => {
+    openList(el.dataset.id);
+    document.getElementById('newItem')?.focus();
+  },
   'new-list-sheet': () => openNewListSheet(),
   open: (el) => { if (!ui.arranging) openList(el.dataset.id); },
   'arrange-start': () => { $sheet.classList.remove('open'); $sheet.innerHTML = ''; ui.arranging = true; render(); toast('Drag to move · ✕ to remove'); },
@@ -2367,13 +2426,37 @@ document.addEventListener('pointercancel', endPointer);
 // While a tile is lifted, stop the page from scrolling under the finger.
 document.addEventListener('touchmove', (e) => { if (drag.active) e.preventDefault(); }, { passive: false });
 // No long-press menus or text selection on tiles.
-document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('.tile')) e.preventDefault(); });
+document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('.tile, .list-card')) e.preventDefault(); });
+
+let cardPress = null;
+const clearCardPress = () => { if (cardPress) { clearTimeout(cardPress.timer); cardPress = null; } };
+document.addEventListener('pointerdown', (e) => {
+  if (ui.view !== 'home' || ui.arranging || e.button > 0) return;
+  if (!e.target.closest('.list-card[data-id]')) return;
+  clearCardPress();
+  cardPress = {
+    pointerId: e.pointerId, x: e.clientX, y: e.clientY,
+    timer: setTimeout(() => {
+      cardPress = null;
+      suppressClickUntil = Date.now() + 600;
+      if (navigator.vibrate) navigator.vibrate(12);
+      ui.arranging = true;
+      render();
+      toast('Drag to move · ✕ to remove');
+    }, 500),
+  };
+});
+document.addEventListener('pointermove', (e) => {
+  if (cardPress && e.pointerId === cardPress.pointerId && Math.hypot(e.clientX - cardPress.x, e.clientY - cardPress.y) > 8) clearCardPress();
+});
+document.addEventListener('pointerup', clearCardPress);
+document.addEventListener('pointercancel', clearCardPress);
 
 /* ---------------- Events ---------------- */
 
 document.addEventListener('click', (e) => {
   if (e.target === $sheet) return closeSheet();
-  if (Date.now() < suppressClickUntil && e.target.closest('.tiles')) return;
+  if (Date.now() < suppressClickUntil && e.target.closest('.tiles, .carousel')) return;
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled) return;
   const fn = actions[el.dataset.action];
