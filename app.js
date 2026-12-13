@@ -124,7 +124,7 @@ const TEMPLATES = [
 /* ---------------- State ---------------- */
 
 const ui = {
-  view: 'home', area: 'all', listId: null, editMode: false, newPriority: 'routine', addSection: 0,
+  view: 'home', area: localStorage.getItem('listo.area') || '', listId: null, editMode: false, newPriority: 'routine', addSection: 0,
   guideTab: 'book', editId: null, draft: null, run: null, arranging: false, homeIndex: 0,
   calSelected: null, calMonth: null, sched: null, backView: 'home',
 };
@@ -520,8 +520,10 @@ function renderNav() {
 /* ---------------- Home ---------------- */
 
 function renderHome() {
-  let lists = sortedLists();
-  if (ui.area !== 'all') lists = lists.filter((c) => c.areaId === ui.area);
+  // There's no "All": one area is always selected. Lists whose area no longer exists show under the first area.
+  if (!areaById(ui.area)) ui.area = state.areas[0]?.id;
+  const firstArea = state.areas[0]?.id;
+  const lists = sortedLists().filter((c) => c.areaId === ui.area || (ui.area === firstArea && !areaById(c.areaId)));
   if (!lists.length) ui.arranging = false;
   const now = new Date();
   const weekday = now.toLocaleDateString(undefined, { weekday: 'long' });
@@ -534,11 +536,10 @@ function renderHome() {
         <div class="head-actions">${headActionsHtml()}</div>
       </header>
       ${todayStripHtml()}
-      ${state.areas.length > 1 ? `
-        <nav class="filters" aria-label="Filter by area">
-          <button class="${ui.area === 'all' ? 'active' : ''}" data-action="area" data-id="all">All</button>
-          ${state.areas.map((a) => `<button class="${ui.area === a.id ? 'active' : ''}" style="--c:${esc(a.color)}" data-action="area" data-id="${a.id}">${esc(a.name)}</button>`).join('')}
-        </nav>` : ''}
+      <nav class="filters" aria-label="Areas">
+        ${state.areas.map((a) => `<button class="${ui.area === a.id ? 'active' : ''}" style="--c:${esc(a.color)}" data-action="area" data-id="${a.id}">${esc(a.name)}</button>`).join('')}
+        <button class="filter-add" data-action="manage-areas" aria-label="Add or edit areas">＋</button>
+      </nav>
       ${ui.arranging ? `
         <div class="tiles">${lists.map(tileHtml).join('')}</div>` : `
         <div class="carousel" id="carousel">
@@ -1345,7 +1346,7 @@ const actions = {
     }
     go();
   },
-  area: (el) => { ui.area = el.dataset.id; ui.homeIndex = 0; render(); },
+  area: (el) => { ui.area = el.dataset.id; localStorage.setItem('listo.area', ui.area); ui.homeIndex = 0; render(); },
   'card-toggle': (el) => {
     const f = findItemAnywhere(el.dataset.id);
     if (!f) return;
