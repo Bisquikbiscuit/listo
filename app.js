@@ -180,6 +180,8 @@ function migrate(s) {
   s.runs = s.runs || [];
   s.deleted = s.deleted || {};
   // Lists from before manual ordering existed get positions from the old sort (priority, then age).
+  s.areas.forEach((a, i) => { if (typeof a.position !== 'number') a.position = i; });
+  s.areas.sort((a, b) => a.position - b.position);
   if (s.checklists.some((c) => typeof c.position !== 'number')) {
     s.checklists.slice()
       .sort((a, b) => (LIST_PRIORITY_RANK[a.priority] ?? 1) - (LIST_PRIORITY_RANK[b.priority] ?? 1) || (a.createdAt || 0) - (b.createdAt || 0))
@@ -345,7 +347,7 @@ function applyState(next) {
 function safeRender() {
   const a = document.activeElement;
   const typing = a && ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName);
-  if (typing || drag.active || drag.pending || $sheet.classList.contains('open') || ['edit', 'run'].includes(ui.view)) { pendingRender = true; return; }
+  if (typing || drag.active || drag.pending || areaDrag.active || $sheet.classList.contains('open') || ['edit', 'run'].includes(ui.view)) { pendingRender = true; return; }
   render();
 }
 
@@ -1200,6 +1202,8 @@ function openAreaManager() {
         <div class="area-row">
           <input type="color" value="${esc(a.color)}" data-area-color="${a.id}" aria-label="Color" />
           <input type="text" class="input" value="${esc(a.name)}" data-area-name="${a.id}" />
+          <button class="mini" data-action="area-move" data-id="${a.id}" data-dir="-1" aria-label="Move up" ${state.areas[0] === a ? 'disabled' : ''}>↑</button>
+          <button class="mini" data-action="area-move" data-id="${a.id}" data-dir="1" aria-label="Move down" ${state.areas[state.areas.length - 1] === a ? 'disabled' : ''}>↓</button>
           <button class="mini danger" data-action="del-area" data-id="${a.id}" aria-label="Delete area">✕</button>
         </div>`).join('')}
     </div>
@@ -1502,6 +1506,13 @@ const actions = {
 
   // areas
   'manage-areas': () => openAreaManager(),
+  'area-move': (el) => {
+    const i = state.areas.findIndex((a) => a.id === el.dataset.id);
+    move(state.areas, i, Number(el.dataset.dir));
+    setAreaOrder(state.areas.map((a) => a.id));
+    render();
+    openAreaManager();
+  },
   'del-area': (el) => {
     const id = el.dataset.id;
     if (state.areas.length <= 1) return toast('Keep at least one area.');
@@ -1591,7 +1602,7 @@ const forms = {
     const input = document.getElementById('newAreaName');
     const name = input.value.trim();
     if (!name) return input.focus();
-    state.areas.push({ id: uid(), name, color: COLORS[(state.areas.length * 3) % COLORS.length] });
+    state.areas.push({ id: uid(), name, color: COLORS[(state.areas.length * 3) % COLORS.length], position: state.areas.length });
     save(); render(); openAreaManager();
   },
 };
@@ -2425,9 +2436,99 @@ const endPointer = (e) => {
 document.addEventListener('pointerup', endPointer);
 document.addEventListener('pointercancel', endPointer);
 // While a tile is lifted, stop the page from scrolling under the finger.
-document.addEventListener('touchmove', (e) => { if (drag.active) e.preventDefault(); }, { passive: false });
+document.addEventListener('touchmove', (e) => { if (drag.active || areaDrag.active) e.preventDefault(); }, { passive: false });
+
+/* ---------------- Reordering areas (hold an area name, slide it) ---------------- */
+
+const areaDrag = { pending: null, active: null };
+
+function setAreaOrder(ids) {
+  state.areas.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+  state.areas.forEach((a, i) => { a.position = i; });
+  save();
+}
+
+const cancelAreaPending = () => { if (areaDrag.pending) { clearTimeout(areaDrag.pending.timer); areaDrag.pending = null; } };
+
+document.addEventListener('pointerdown', (e) => {
+  if (ui.view !== 'home' || e.button > 0) return;
+  const el = e.target.closest('.filters button[data-action="area"]');
+  if (!el) return;
+  cancelAreaPending();
+  areaDrag.pending = {
+    el, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX,
+    timer: setTimeout(() => {
+      const p = areaDrag.pending;
+      areaDrag.pending = null;
+      if (!p || !p.el.isConnected) return;
+      if (navigator.vibrate) navigator.vibrate(12);
+      const bar = p.el.parentElement;
+      const contentX = p.x - bar.getBoundingClientRect().left + bar.scrollLeft;
+      areaDrag.active = { el: p.el, bar, pointerId: p.pointerId, offX: contentX - p.el.offsetLeft, x: p.x };
+      p.el.classList.add('lifted');
+      bar.classList.add('reordering');
+      positionArea();
+    }, 400),
+  };
+});
+
+function positionArea() {
+  const d = areaDrag.active;
+  const contentX = d.x - d.bar.getBoundingClientRect().left + d.bar.scrollLeft;
+  d.el.style.transform = `translateX(${contentX - d.offX - d.el.offsetLeft}px) scale(1.08)`;
+}
+
+// Swap with a neighbor once the finger passes its middle.
+function reorderAreas() {
+  const d = areaDrag.active;
+  const contentX = d.x - d.bar.getBoundingClientRect().left + d.bar.scrollLeft;
+  const btns = [...d.bar.querySelectorAll('button[data-action="area"]')];
+  const i = btns.indexOf(d.el);
+  const prev = btns[i - 1];
+  const next = btns[i + 1];
+  let target = null;
+  if (next && contentX > next.offsetLeft + next.offsetWidth / 2) target = next;
+  else if (prev && contentX < prev.offsetLeft + prev.offsetWidth / 2) target = prev;
+  if (!target) return;
+  const before = new Map(btns.map((b) => [b, b.offsetLeft]));
+  if (target === next) next.after(d.el); else prev.before(d.el);
+  btns.forEach((b) => {
+    if (b === d.el) return;
+    const dx = before.get(b) - b.offsetLeft;
+    if (dx) b.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: 160, easing: 'ease-out' });
+  });
+}
+
+document.addEventListener('pointermove', (e) => {
+  const p = areaDrag.pending;
+  if (p && e.pointerId === p.pointerId) {
+    p.x = e.clientX;
+    if (Math.hypot(e.clientX - p.sx, e.clientY - p.sy) > 8) cancelAreaPending(); // scrolling the row
+    return;
+  }
+  const d = areaDrag.active;
+  if (!d || e.pointerId !== d.pointerId) return;
+  d.x = e.clientX;
+  reorderAreas();
+  positionArea();
+});
+
+function endAreaPointer(e) {
+  if (areaDrag.pending && e.pointerId === areaDrag.pending.pointerId) cancelAreaPending();
+  const d = areaDrag.active;
+  if (!d || e.pointerId !== d.pointerId) return;
+  areaDrag.active = null;
+  d.el.classList.remove('lifted');
+  d.bar.classList.remove('reordering');
+  d.el.style.transform = '';
+  suppressClickUntil = Date.now() + 400;
+  setAreaOrder([...d.bar.querySelectorAll('button[data-action="area"]')].map((b) => b.dataset.id));
+  render();
+}
+document.addEventListener('pointerup', endAreaPointer);
+document.addEventListener('pointercancel', endAreaPointer);
 // No long-press menus or text selection on tiles.
-document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('.tile, .list-card')) e.preventDefault(); });
+document.addEventListener('contextmenu', (e) => { if (e.target.closest && e.target.closest('.tile, .list-card, .filters')) e.preventDefault(); });
 
 let cardPress = null;
 const clearCardPress = () => { if (cardPress) { clearTimeout(cardPress.timer); cardPress = null; } };
@@ -2457,7 +2558,7 @@ document.addEventListener('pointercancel', clearCardPress);
 
 document.addEventListener('click', (e) => {
   if (e.target === $sheet) return closeSheet();
-  if (Date.now() < suppressClickUntil && e.target.closest('.tiles, .carousel')) return;
+  if (Date.now() < suppressClickUntil && e.target.closest('.tiles, .carousel, .filters')) return;
   const el = e.target.closest('[data-action]');
   if (!el || el.disabled) return;
   const fn = actions[el.dataset.action];
