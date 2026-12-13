@@ -125,7 +125,7 @@ const TEMPLATES = [
 
 const ui = {
   view: 'home', area: localStorage.getItem('listo.area') || '', listId: null, editMode: false, newPriority: 'routine', addSection: 0,
-  guideTab: 'book', editId: null, draft: null, run: null, arranging: false, homeIndex: 0,
+  guideTab: 'book', editId: null, draft: null, run: null, arranging: false, homeIndex: 0, showDone: new Set(),
   calSelected: null, calMonth: null, sched: null, backView: 'home',
 };
 let state = load();
@@ -555,7 +555,9 @@ function renderHome() {
 
 // One big card per list: the title opens the list, each row checks an item off in place.
 function cardHtml(c) {
-  const items = itemsOf(c);
+  const all = itemsOf(c);
+  const showDone = ui.showDone.has(c.id);
+  const items = showDone ? all : all.filter((i) => !i.done);
   return `
     <div class="list-card" style="--c:${esc(c.color)}" data-id="${c.id}">
       <button class="card-title" data-action="open" data-id="${c.id}">${esc(c.name)}</button>
@@ -566,10 +568,30 @@ function cardHtml(c) {
             ${i.priority === 'killer' ? '<span class="card-flag">Must-do</span>' : i.priority === 'important' ? '<span class="card-flag">Important</span>' : ''}
             <span class="card-check">✓</span>
           </button>`).join('')}
-        ${items.length ? '' : '<p class="card-empty">No items yet</p>'}
+        ${items.length ? '' : `<p class="card-empty">${all.length ? 'All done 🎉' : 'No items yet'}</p>`}
       </div>
-      <button class="card-add" data-action="card-add" data-id="${c.id}">＋ Add item</button>
+      <div class="card-foot">
+        <button class="card-add" data-action="card-add" data-id="${c.id}">＋ Add item</button>
+        ${cardDoneToggleHtml(c)}
+      </div>
     </div>`;
+}
+
+function cardDoneToggleHtml(c) {
+  const n = itemsOf(c).filter((i) => i.done).length;
+  if (!n) return '';
+  return `<button class="card-done-toggle" data-action="toggle-show-done" data-id="${c.id}">${ui.showDone.has(c.id) ? 'Hide done' : `✓ ${n} done`}</button>`;
+}
+
+// Re-draw one card in place (keeps the carousel where it is).
+function refreshCard(id) {
+  const old = document.querySelector(`.list-card[data-id="${id}"]`);
+  const c = listById(id);
+  if (!old || !c) return render();
+  const scroll = old.querySelector('.card-rows').scrollTop;
+  old.outerHTML = cardHtml(c);
+  const fresh = document.querySelector(`.list-card[data-id="${id}"]`);
+  fresh.querySelector('.card-rows').scrollTop = scroll;
 }
 
 // Center the remembered card (the first one on a fresh open) and keep the dots in step while swiping.
@@ -685,11 +707,12 @@ function renderList() {
         ${!items.length ? `<div class="empty small"><div class="empty-icon">${esc(c.icon)}</div><p>Add your first item below</p></div>` : ''}
       </div>
 
-      ${done && !allDone ? `
+      ${done ? `
         <div class="list-foot">
-          <button class="link" data-action="uncheck-all">Uncheck all</button>
+          <button class="link" data-action="toggle-show-done" data-id="${c.id}">${ui.showDone.has(c.id) ? 'Hide checked' : `Show checked (${done})`}</button>
+          ${allDone ? '' : '<button class="link" data-action="uncheck-all">Uncheck all</button>'}
           <button class="link" data-action="clear-done">Remove checked</button>
-        </div>` : allDone ? `<div class="list-foot"><button class="link" data-action="clear-done">Remove checked</button></div>` : ''}
+        </div>` : ''}
 
       <form class="add-bar" data-form="add-item">
         ${multi ? `<select id="addSection" aria-label="Section">${c.pausePoints.map((p, i) => `<option value="${i}" ${i === ui.addSection ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>` : ''}
@@ -701,7 +724,8 @@ function renderList() {
 }
 
 function sectionHtml(p, multi) {
-  const items = p.items.filter((i) => i.text.trim() || ui.editMode);
+  const showDone = ui.editMode || ui.showDone.has(ui.listId);
+  const items = p.items.filter((i) => (i.text.trim() || ui.editMode) && (showDone || !i.done));
   return `
     <section class="section">
       ${multi ? `<div class="section-head"><h3>${esc(p.name)}</h3>${p.when ? `<span>${esc(p.when)}</span>` : ''}</div>` : ''}
@@ -1299,12 +1323,45 @@ function openLogReset() {
 }
 
 let toastTimer;
-function toast(msg) {
+function toast(msg, action) {
   const t = document.getElementById('toast');
-  t.textContent = msg;
+  t.innerHTML = `<span>${esc(msg)}</span>${action ? `<button class="toast-btn">${esc(action.label)}</button>` : ''}`;
+  t.classList.toggle('has-action', !!action);
+  if (action) {
+    t.querySelector('.toast-btn').onclick = () => {
+      t.classList.remove('show', 'has-action');
+      clearTimeout(toastTimer);
+      action.fn();
+    };
+  }
   t.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove('show'), 2400);
+  toastTimer = setTimeout(() => t.classList.remove('show', 'has-action'), action ? 5000 : 2400);
+}
+
+// Check an item and offer Undo. Unchecking doesn't need an undo.
+function checkWithUndo(item, onUndo) {
+  const prev = { done: !!item.done, due: item.due ? JSON.parse(JSON.stringify(item.due)) : null };
+  const msg = toggleItem(item);
+  if (prev.done) return;
+  const id = item.id;
+  toast(msg || 'Checked off', {
+    label: 'Undo',
+    fn: () => {
+      const f = findItemAnywhere(id); // look it up again in case a sync replaced the data
+      if (!f) return;
+      f.item.done = prev.done;
+      if (prev.due) f.item.due = prev.due; else delete f.item.due;
+      save();
+      if (onUndo) onUndo(); else render();
+    },
+  });
+}
+
+// Fade a checked row out, then hide it.
+function leaveThen(el, fn) {
+  el.classList.add('leaving');
+  setTimeout(fn, 230);
 }
 
 /* ---------------- Actions ---------------- */
@@ -1354,9 +1411,16 @@ const actions = {
   'card-toggle': (el) => {
     const f = findItemAnywhere(el.dataset.id);
     if (!f) return;
-    toggleItem(f.item);
+    const listId = f.c.id;
+    checkWithUndo(f.item, () => (ui.view === 'home' ? refreshCard(listId) : render()));
     save();
-    el.classList.toggle('done', !!f.item.done); // update in place so the card doesn't jump
+    if (f.item.done && !ui.showDone.has(listId)) leaveThen(el, () => refreshCard(listId));
+    else refreshCard(listId);
+  },
+  'toggle-show-done': (el) => {
+    const id = el.dataset.id;
+    if (ui.showDone.has(id)) ui.showDone.delete(id); else ui.showDone.add(id);
+    if (ui.view === 'home') refreshCard(id); else render();
   },
   'card-add': (el) => {
     openList(el.dataset.id);
@@ -1390,8 +1454,10 @@ const actions = {
   'toggle-item': (el) => {
     const f = findItem(currentList(), el.dataset.id);
     if (!f) return;
-    toggleItem(f.item);
-    save(); render();
+    checkWithUndo(f.item);
+    save();
+    if (f.item.done && !ui.showDone.has(ui.listId)) leaveThen(el, render);
+    else render();
   },
   'toggle-edit': () => { ui.editMode = !ui.editMode; render(); },
   'cycle-new': () => {
@@ -1708,11 +1774,11 @@ function toggleItem(item) {
     const t = todayKey();
     item.due.date = nextOccurrenceAfter(item.due, item.due.date > t ? item.due.date : t);
     if (navigator.vibrate) navigator.vibrate(8);
-    toast(`Done ✓ Next: ${fmtDay(item.due.date)}`);
-    return;
+    return `Done ✓ Next: ${fmtDay(item.due.date)}`;
   }
   item.done = !item.done;
   if (item.done && navigator.vibrate) navigator.vibrate(8);
+  return '';
 }
 
 const loggedOn = (c, k) => state.runs.some((r) => r.checklistId === c.id && !r.aborted && dateKey(new Date(r.finishedAt)) === k);
@@ -1925,7 +1991,7 @@ Object.assign(actions, {
   'cal-toggle': (el) => {
     const f = findItemAnywhere(el.dataset.id);
     if (!f) return;
-    toggleItem(f.item);
+    checkWithUndo(f.item);
     save(); render();
   },
   'schedule-item': (el) => openScheduleSheet('item', el.dataset.id),
@@ -2289,9 +2355,8 @@ Object.assign(actions, {
   },
   'focus-done-task': () => {
     const f = timerTask();
-    if (f && !f.item.done) { toggleItem(f.item); save(); safeRender(); }
+    if (f && !f.item.done) { checkWithUndo(f.item); save(); safeRender(); }
     renderFocus();
-    toast('Task done ✓');
   },
 });
 
