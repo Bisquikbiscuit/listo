@@ -181,7 +181,7 @@ textarea.invalid { border-color: var(--must); }
 .filters button.active { color: var(--ink); border-bottom-color: var(--c, var(--ink)); }
 .filters .filter-add { font-size: 18px; font-weight: 400; padding: 2px 4px; }
 .filters { position: relative; }
-.filters button[data-action="area"] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.filters button[data-action="area"] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: pan-y; }
 .filters button.lifted {
   position: relative; z-index: 2; color: var(--ink); background: var(--card); border-radius: 6px;
   box-shadow: 0 0 0 6px var(--card), 0 10px 22px -6px rgba(0, 0, 0, .35); transition: none;
