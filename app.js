@@ -1341,7 +1341,7 @@ function toast(msg, action) {
 
 // Check an item and offer Undo. Unchecking doesn't need an undo.
 function checkWithUndo(item, onUndo) {
-  const prev = { done: !!item.done, due: item.due ? JSON.parse(JSON.stringify(item.due)) : null };
+  const prev = { done: !!item.done, due: item.due ? JSON.parse(JSON.stringify(item.due)) : null, doneDates: item.doneDates ? [...item.doneDates] : null };
   const msg = toggleItem(item);
   if (prev.done) return;
   const id = item.id;
@@ -1352,6 +1352,7 @@ function checkWithUndo(item, onUndo) {
       if (!f) return;
       f.item.done = prev.done;
       if (prev.due) f.item.due = prev.due; else delete f.item.due;
+      if (prev.doneDates) f.item.doneDates = prev.doneDates; else delete f.item.doneDates;
       save();
       if (onUndo) onUndo(); else render();
     },
@@ -1772,6 +1773,7 @@ function findItemAnywhere(id) {
 function toggleItem(item) {
   if (!item.done && isRepeating(item.due)) {
     const t = todayKey();
+    item.doneDates = [...(item.doneDates || []).filter((d) => d !== item.due.date), item.due.date].slice(-120);
     item.due.date = nextOccurrenceAfter(item.due, item.due.date > t ? item.due.date : t);
     if (navigator.vibrate) navigator.vibrate(8);
     return `Done ✓ Next: ${fmtDay(item.due.date)}`;
@@ -1790,6 +1792,7 @@ function entriesOn(k) {
   state.checklists.forEach((c) => c.pausePoints.forEach((p) => p.items.forEach((item) => {
     if (!item.text.trim() || !item.due || !item.due.date) return;
     if (occursOn(item.due, k)) tasks.push({ c, item });
+    else if ((item.doneDates || []).includes(k)) tasks.push({ c, item, doneOn: k });
   })));
   tasks.sort((a, b) => byTime(a.item.due.time, b.item.due.time));
   return { lists, tasks };
@@ -1837,7 +1840,7 @@ function renderCalendar() {
   for (let d = 1; d <= days; d++) {
     const k = `${y}-${pad2(m)}-${pad2(d)}`;
     const { lists, tasks } = entriesOn(k);
-    const colors = [...new Set([...lists.map((c) => c.color), ...tasks.filter((x) => !x.item.done).map((x) => x.c.color)])].slice(0, 3);
+    const colors = [...new Set([...lists.map((c) => c.color), ...tasks.map((x) => x.c.color)])].slice(0, 3);
     cells.push(`
       <button class="cal-day ${k === t ? 'today' : ''} ${k === ui.calSelected ? 'sel' : ''} ${k < t ? 'past' : ''}" data-action="cal-select" data-key="${k}">
         <span class="cal-num">${d}</span>
@@ -1895,16 +1898,16 @@ function agendaListHtml(c, k) {
     </div>`;
 }
 
-function agendaTaskHtml({ c, item }) {
+function agendaTaskHtml({ c, item, doneOn }) {
   const meta = [`${c.icon} ${c.name}`];
   if (item.due.time) meta.push(fmtTime(item.due.time));
   if (isRepeating(item.due)) meta.push(`↻ ${describeSchedule({ ...item.due, time: '' })}`);
   return `
-    <li class="todo p-${item.priority} ${item.done ? 'done' : ''}" style="--c:${esc(c.color)}" data-action="cal-toggle" data-id="${item.id}">
+    <li class="todo p-${item.priority} ${item.done || doneOn ? 'done' : ''}" style="--c:${esc(c.color)}" data-action="${doneOn ? 'cal-undo-day' : 'cal-toggle'}" data-id="${item.id}" ${doneOn ? `data-day="${doneOn}"` : ''}>
       <span class="check"></span>
       <span class="todo-text">${esc(item.text)}<small class="todo-sub">${esc(meta.join(' · '))}</small></span>
       ${item.priority !== 'routine' ? `<span class="tag p-${item.priority}">${PRIORITIES[item.priority]}</span>` : ''}
-      ${item.done ? '' : `<button class="row-timer" data-action="focus-item" data-id="${item.id}" aria-label="Focus timer">${ICON.stopwatch}</button>`}
+      ${item.done || doneOn ? '' : `<button class="row-timer" data-action="focus-item" data-id="${item.id}" aria-label="Focus timer">${ICON.stopwatch}</button>`}
       <button class="mini" data-action="schedule-item" data-id="${item.id}" aria-label="Edit date">📅</button>
     </li>`;
 }
@@ -1993,6 +1996,13 @@ Object.assign(actions, {
     if (!f) return;
     checkWithUndo(f.item);
     save(); render();
+  },
+  'cal-undo-day': (el) => {
+    const f = findItemAnywhere(el.dataset.id);
+    if (!f) return;
+    f.item.doneDates = (f.item.doneDates || []).filter((d) => d !== el.dataset.day);
+    save(); render();
+    toast('Marked not done for that day');
   },
   'schedule-item': (el) => openScheduleSheet('item', el.dataset.id),
   'schedule-list': (el) => openScheduleSheet('list', el.dataset.id || ui.listId, el.dataset.preset),
